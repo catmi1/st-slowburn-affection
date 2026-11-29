@@ -57,11 +57,18 @@ assert.equal(parseSlowBurnBlock(truncated).found, true);
 assert.equal(parseSlowBurnBlock(truncated).entries[0].score, 130);
 assert.equal(stripSlowBurnTags(truncated), '正文内容。');
 
-// 3. Streaming hide regex must NOT swallow story text between two <sb> blocks
+// Safety: never wipe a message completely blank if <sb> was written at the very start without closing
+const badLeadingUnclosed = '<sb>\n林晚 | 130 | +4.5 | 熟悉\n正文一大段内容';
+assert.equal(stripSlowBurnTags(badLeadingUnclosed), badLeadingUnclosed);
+
+// 3. Streaming hide regex & strip must NOT swallow story text between unclosed + closed <sb> blocks
 const rm = SB_STREAM_HIDE_REGEX.match(/^\/([\s\S]*)\/([a-z]*)$/);
 const streamRe = new RegExp(rm[1], rm[2]);
 assert.equal('A\n<sb>1</sb>\n中间正文\n<sb>2</sb>\n结尾'.replace(streamRe, ''), 'A\n\n中间正文\n\n结尾');
-assert.equal('正文\n<sb>未闭合流式'.replace(streamRe, ''), '正文\n');
+assert.equal('正文\n<sb>未闭合流式'.replace(streamRe, ''), '正文');
+assert.equal('<sb>开头未闭合正文'.replace(streamRe, ''), '<sb>开头未闭合正文');
+assert.equal('正文\n<sb>A|10\n中间正文\n<sb>B|20</sb>'.replace(streamRe, ''), '正文\n<sb>A|10\n中间正文\n');
+assert.ok(stripSlowBurnTags('正文\n<sb>A|10\n中间正文\n<sb>B|20</sb>').includes('中间正文'));
 
 // 4. Hard guardrail: +10 cap, renaming bypass blocked, stage auto-correction, off-screen preserved
 const turn1 = applyTurnUpdates({}, parsed.entries, 1);

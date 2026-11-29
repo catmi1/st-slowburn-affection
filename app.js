@@ -3,7 +3,7 @@
  * Receives `core` from index.js bootstrapper so cache-busted hot reloads replace both core and UI cleanly.
  */
 
-export const APP_VERSION = '1.1.3';
+export const APP_VERSION = '1.1.4';
 
 const EXT_KEY = 'slowburn_affection';
 const REPO_SLUG = 'catmi1/st-slowburn-affection';
@@ -193,7 +193,7 @@ export function mount(host) {
     const list = ctx.extensionSettings.regex;
     if (!Array.isArray(list)) return;
 
-    const shouldHave = Boolean(s.globalEnabled && s.autoHideStreaming);
+    const shouldHave = Boolean(isEnabledForCurrentCard() && s.autoHideStreaming);
     const idx = list.findIndex((r) => r && r.id === STREAM_REGEX_ID);
 
     if (shouldHave) {
@@ -345,11 +345,10 @@ export function mount(host) {
         }
       }
 
-      if (mesChanged) {
-        try {
-          ctx.updateMessageBlock?.(msgIndex, msg);
-        } catch (_) {}
-      }
+      // IMPORTANT: Never call ctx.updateMessageBlock() or mutate .mes_text DOM here!
+      // Mutating .mes_text wipes out third-party renderers (LittleWhiteBox / JS-Slash-Runner /
+      // immersive themes / summary widgets / TauriTavern ChatSurface) and causes blank messages.
+      // `msg.mes` is cleaned for future prompts & reloads; live hiding is handled by markdownOnly regex.
       if (mesChanged || stateChanged) {
         scheduleSaveChat();
       }
@@ -368,7 +367,17 @@ export function mount(host) {
   }
 
   function isOnlyChangedFilter() {
-    return localStorage.getItem(FILTER_STORAGE_KEY) === '1';
+    try {
+      return localStorage.getItem(FILTER_STORAGE_KEY) === '1';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function setOnlyChangedFilter(flag) {
+    try {
+      localStorage.setItem(FILTER_STORAGE_KEY, flag ? '1' : '0');
+    } catch (_) {}
   }
 
   function snapshotSignature(msgIndex, swipeId, snapshot, onlyChanged) {
@@ -415,7 +424,7 @@ export function mount(host) {
     toggleBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       const nextVal = !isOnlyChangedFilter();
-      localStorage.setItem(FILTER_STORAGE_KEY, nextVal ? '1' : '0');
+      setOnlyChangedFilter(nextVal);
       const wasOpen = details.open;
       renderMessageStatusBar(msgIndex, wasOpen, true);
     });
@@ -538,12 +547,9 @@ export function mount(host) {
     if (existing) {
       existing.replaceWith(node);
     } else {
-      const mesText = hostEl.querySelector('.mes_text');
-      if (mesText && mesText.parentNode === hostEl) {
-        mesText.insertAdjacentElement('afterend', node);
-      } else {
-        hostEl.appendChild(node);
-      }
+      // Always append to the end of .mes_block so we never displace mesText.nextElementSibling
+      // used by third-party summary / theater / renderer extensions.
+      hostEl.appendChild(node);
     }
   }
 
@@ -1117,6 +1123,7 @@ export function mount(host) {
       if (e.target.checked) delete st.disabledCards[key];
       else st.disabledCards[key] = true;
       saveSettings();
+      syncStreamingHideRegex();
       refreshPrompt();
       renderAllVisibleStatusBars(true);
     });
@@ -1350,8 +1357,18 @@ export function mount(host) {
 
   function bindEvent(eventSource, evName, handler) {
     if (!evName) return;
-    eventSource.on(evName, handler);
-    boundEvents.push([eventSource, evName, handler]);
+    // Always wrap listeners in try/catch so SlowBurn can NEVER abort downstream extensions
+    // (such as LittleWhiteBox, JS-Slash-Runner, summary plugins, or immersive themes).
+    const safeHandler = (...args) => {
+      if (disposed) return;
+      try {
+        return handler(...args);
+      } catch (err) {
+        console.error(`[SlowBurn] error in ${evName} handler:`, err);
+      }
+    };
+    eventSource.on(evName, safeHandler);
+    boundEvents.push([eventSource, evName, safeHandler]);
   }
 
   function start() {
@@ -1396,20 +1413,29 @@ export function mount(host) {
       const idx = Number.isFinite(Number(msgIndex)) ? Number(msgIndex) : (ctx.chat?.length ?? 1) - 1;
       processMessageAt(idx, { allowEmptyCarry: true, cascade: false });
       refreshPrompt();
-      renderMessageStatusBar(idx, false, true);
       renderSettingsCharsList();
+      // Defer DOM mount until after CHARACTER_MESSAGE_RENDERED & third-party renderers finish
+      setTimeout(() => {
+        if (!disposed) renderMessageStatusBar(idx, false, true);
+      }, 60);
     });
 
     bindEvent(eventSource, eventTypes.CHARACTER_MESSAGE_RENDERED, (msgIndex) => {
       const idx = Number.isFinite(Number(msgIndex)) ? Number(msgIndex) : -1;
-      if (idx >= 0) renderMessageStatusBar(idx);
+      if (idx >= 0) {
+        setTimeout(() => {
+          if (!disposed) renderMessageStatusBar(idx);
+        }, 0);
+      }
     });
 
     bindEvent(eventSource, eventTypes.MESSAGE_SWIPED, (msgIndex) => {
       const idx = Number.isFinite(Number(msgIndex)) ? Number(msgIndex) : -1;
       if (idx >= 0) {
         processMessageAt(idx, { allowEmptyCarry: false, cascade: true });
-        renderMessageStatusBar(idx, false, true);
+        setTimeout(() => {
+          if (!disposed) renderMessageStatusBar(idx, false, true);
+        }, 60);
       }
       refreshPrompt();
       renderSettingsCharsList();
@@ -1420,7 +1446,9 @@ export function mount(host) {
       const idx = Number(msgIndex);
       if (Number.isFinite(idx)) {
         processMessageAt(idx, { allowEmptyCarry: false, cascade: true });
-        renderMessageStatusBar(idx, false, true);
+        setTimeout(() => {
+          if (!disposed) renderMessageStatusBar(idx, false, true);
+        }, 60);
       }
       refreshPrompt();
       renderSettingsCharsList();

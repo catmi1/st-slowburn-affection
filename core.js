@@ -6,9 +6,10 @@
 export const MAX_SCORE = 1000;
 export const MIN_SOFT_SCORE = -200;
 export const MAX_POSITIVE_DELTA = 10;
-export const SB_TAG_REGEX = /<sb(?:\s[^>]*)?>([\s\S]*?)<\/sb>/gi;
-export const SB_STRIP_REGEX = /\n*<sb(?:\s[^>]*)?>[\s\S]*?(?:<\/sb>|$)\n*/gi;
-export const SB_STREAM_HIDE_REGEX = '/<sb(?:\\s[^>]*)?>[\\s\\S]*?(?:<\\/sb>|$)/gi';
+export const SB_TAG_REGEX = /<sb(?:\s[^>]*)?>((?:(?!<sb(?:\s[^>]*)?>)[\s\S])*?)<\/sb>/gi;
+export const SB_CLOSED_STRIP_REGEX = /\n*<sb(?:\s[^>]*)?>(?:(?!<sb(?:\s[^>]*)?>)[\s\S])*?<\/sb>\n*/gi;
+export const SB_TAIL_UNCLOSED_STRIP_REGEX = /\n+<sb(?:\s[^>]*)?>(?:(?!<sb(?:\s[^>]*)?>)[\s\S])*$/i;
+export const SB_STREAM_HIDE_REGEX = '/(?:<sb(?:\\s[^>]*)?>(?:(?!<sb(?:\\s[^>]*)?>)[\\s\\S])*?<\\/sb>|\\n<sb(?:\\s[^>]*)?>(?:(?!<sb(?:\\s[^>]*)?>)(?![\\s\\S]*<\\/sb>)[\\s\\S])*$)/gi';
 
 const STANDARD_STAGES = new Set([
   '负向关系',
@@ -233,12 +234,39 @@ export function parseSlowBurnBlock(text) {
   return { found: true, entries };
 }
 
+/**
+ * Strip <sb>...</sb> blocks safely.
+ * Safety guards:
+ * 1. Closed <sb>...</sb> blocks are stripped anywhere.
+ * 2. An unclosed <sb> is ONLY stripped when it appears after a newline at the tail,
+ *    and NEVER if stripping would turn a non-empty message completely blank.
+ */
 export function stripSlowBurnTags(text) {
-  if (typeof text !== 'string') return text;
-  SB_STRIP_REGEX.lastIndex = 0;
-  if (!SB_STRIP_REGEX.test(text)) return text;
-  SB_STRIP_REGEX.lastIndex = 0;
-  return text.replace(SB_STRIP_REGEX, '\n').replace(/\n{3,}/g, '\n\n').trimEnd();
+  if (typeof text !== 'string' || !text) return text;
+
+  let result = text;
+  let hadClosed = false;
+  SB_CLOSED_STRIP_REGEX.lastIndex = 0;
+  if (SB_CLOSED_STRIP_REGEX.test(result)) {
+    hadClosed = true;
+    SB_CLOSED_STRIP_REGEX.lastIndex = 0;
+    result = result.replace(SB_CLOSED_STRIP_REGEX, '\n');
+  }
+
+  // Only strip an unclosed trailing <sb> when no closed block existed and real story content remains before it
+  if (!hadClosed && SB_TAIL_UNCLOSED_STRIP_REGEX.test(result)) {
+    const candidate = result.replace(SB_TAIL_UNCLOSED_STRIP_REGEX, '');
+    if (candidate.trim().length > 0) {
+      result = candidate;
+    }
+  }
+
+  result = result.replace(/\n{3,}/g, '\n\n').trimEnd();
+  // Never wipe an entire non-empty message to blank
+  if (!result.trim() && text.trim()) {
+    return text;
+  }
+  return result;
 }
 
 export function resolveCharacterName(rawName, existingChars = {}, aliases = {}) {
