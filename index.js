@@ -4,7 +4,6 @@ import {
   buildPromptPayload,
   clampScore,
   cloneChars,
-  convertFromMvuStatData,
   formatDelta,
   getLatestSnapshotBefore,
   getMessageSnapshot,
@@ -637,7 +636,7 @@ function renderSettingsCharsList(force = false) {
   box.innerHTML = '';
 
   if (names.length === 0) {
-    box.innerHTML = '<div class="sb-note">当前聊天暂无已建档人物（发送对话后自动建档，或点上方「+ 新增」/「导入旧MVU」）。</div>';
+    box.innerHTML = '<div class="sb-note">当前聊天暂无已建档人物（发送对话后自动建档，或点上方「+ 新增」）。</div>';
     return;
   }
 
@@ -656,15 +655,18 @@ function renderSettingsCharsList(force = false) {
     const editBtn = document.createElement('button');
     editBtn.type = 'button';
     editBtn.className = 'sb-mini-btn';
-    editBtn.textContent = '改分';
+    editBtn.textContent = '修改';
     editBtn.addEventListener('click', () => {
       openInlineForm({
-        title: `修改「${name}」进度`,
+        title: `修改「${name}」档案`,
         fields: [
           { name: 'score', label: '累计进度（-200 ~ 1000，允许1位小数）', type: 'number', value: String(info.score) },
           { name: 'stage', label: '当前关系（留空按分数自动判定）', value: info.stage || stageFromScore(info.score) },
+          { name: 'reason', label: '变化依据', value: info.reason || '无' },
+          { name: 'monologue', label: '此刻心声', value: info.monologue || '', multiline: true, rows: 2 },
+          { name: 'summary', label: '本轮概述', value: info.summary || '', multiline: true, rows: 2 },
         ],
-        onSubmit: ({ score, stage }) => {
+        onSubmit: ({ score, stage, reason, monologue, summary }) => {
           const num = Number(String(score).trim());
           if (!Number.isFinite(num)) {
             window.toastr?.warning?.('请输入有效数字');
@@ -675,9 +677,12 @@ function renderSettingsCharsList(force = false) {
             if (!c[name]) return null;
             c[name].score = newScore;
             c[name].stage = stage.trim() || stageFromScore(newScore);
+            c[name].reason = reason.trim() || '无';
+            c[name].monologue = monologue.trim();
+            c[name].summary = summary.trim();
             return c;
           });
-          window.toastr?.success?.(`已更新「${name}」为 ${newScore}/1000`);
+          window.toastr?.success?.(`已更新「${name}」档案`);
           return true;
         },
       });
@@ -770,7 +775,6 @@ function mountSettingsPanel() {
           <b>当前聊天人物档案</b>
           <div class="sb-actions-bar">
             <button type="button" class="sb-mini-btn" id="sb_btn_add">+ 新增</button>
-            <button type="button" class="sb-mini-btn" id="sb_btn_mvu">导入旧MVU</button>
             <button type="button" class="sb-mini-btn" id="sb_btn_export">导出</button>
             <button type="button" class="sb-mini-btn" id="sb_btn_import">导入</button>
           </div>
@@ -870,38 +874,6 @@ function mountSettingsPanel() {
         return true;
       },
     });
-  });
-
-  document.getElementById('sb_btn_mvu')?.addEventListener('click', () => {
-    const ctx = getCtx();
-    let mvuStat = null;
-    try {
-      if (window.Mvu?.getMvuData) {
-        mvuStat = window.Mvu.getMvuData({ type: 'message', message_id: 'latest' })?.stat_data;
-      }
-    } catch (_) {}
-    if (!mvuStat && Array.isArray(ctx?.chat)) {
-      for (let i = ctx.chat.length - 1; i >= 0; i--) {
-        const msg = ctx.chat[i];
-        const sw = Number.isFinite(Number(msg?.swipe_id)) ? Number(msg.swipe_id) : 0;
-        const cand = msg?.variables?.[sw]?.stat_data || msg?.variables?.[0]?.stat_data;
-        if (cand?.情感档案) {
-          mvuStat = cand;
-          break;
-        }
-      }
-    }
-    if (!mvuStat) {
-      window.toastr?.warning?.('当前聊天未找到旧 MVU 情感档案数据');
-      return;
-    }
-    const converted = convertFromMvuStatData(mvuStat, ensureLatestTargetMessage());
-    if (!converted) {
-      window.toastr?.warning?.('旧 MVU 情感档案为空');
-      return;
-    }
-    mutateLatestChars((c) => ({ ...c, ...converted }));
-    window.toastr?.success?.(`已从旧 MVU 导入 ${Object.keys(converted).length} 位角色进度`);
   });
 
   document.getElementById('sb_btn_export')?.addEventListener('click', () => {
