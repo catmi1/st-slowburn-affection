@@ -3,10 +3,11 @@
  * Receives `core` from index.js bootstrapper so cache-busted hot reloads replace both core and UI cleanly.
  */
 
-export const APP_VERSION = '1.1.2';
+export const APP_VERSION = '1.1.3';
 
 const EXT_KEY = 'slowburn_affection';
 const REPO_SLUG = 'catmi1/st-slowburn-affection';
+const GITHUB_API_MANIFEST_URL = `https://api.github.com/repos/${REPO_SLUG}/contents/manifest.json?ref=main`;
 const UPDATE_MANIFEST_URLS = [
   `https://raw.githubusercontent.com/${REPO_SLUG}/main/manifest.json`,
   `https://testingcf.jsdelivr.net/gh/${REPO_SLUG}@main/manifest.json`,
@@ -663,9 +664,60 @@ export function mount(host) {
     return fetch(url, options);
   }
 
+  async function detectExtensionGlobalFlag() {
+    const ctx = getCtx();
+    try {
+      const discResp = await fetchWithTimeout('/api/extensions/discover', {
+        headers: ctx?.getRequestHeaders?.() || {},
+      }, 10000);
+      if (discResp.ok) {
+        const list = await discResp.json();
+        const match = Array.isArray(list)
+          ? list.find((x) => x && (x.name === `third-party/${folderName}` || x.name === folderName))
+          : null;
+        if (match && match.type === 'global') return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  async function fetchRemoteManifestNoCache() {
+    // 1. GitHub Contents API has zero CDN lag (unlike raw.githubusercontent.com's 5-min Fastly cache)
+    try {
+      const resp = await fetchWithTimeout(
+        GITHUB_API_MANIFEST_URL,
+        {
+          cache: 'no-store',
+          headers: { Accept: 'application/vnd.github.raw+json' },
+        },
+        10000
+      );
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data && data.version) return data;
+      }
+    } catch (_) {}
+
+    // 2. Fallback to raw / jsDelivr
+    let lastErr = '';
+    for (const baseUrl of UPDATE_MANIFEST_URLS) {
+      try {
+        const resp = await fetchWithTimeout(`${baseUrl}?t=${Date.now()}`, { cache: 'no-store' }, 10000);
+        if (!resp.ok) {
+          lastErr = `HTTP ${resp.status}`;
+          continue;
+        }
+        const data = await resp.json();
+        if (data && data.version) return data;
+      } catch (err) {
+        lastErr = err?.message || 'network error';
+      }
+    }
+    throw new Error(lastErr || 'network error');
+  }
+
   /**
-   * Detect whether this extension is installed locally or globally via /api/extensions/discover,
-   * then call /api/extensions/update + hot-reload JS & CSS with zero page reload.
+   * Call /api/extensions/update + hot-reload JS & CSS with zero page reload.
    */
   async function performHotUpdate() {
     if (isUpdating || disposed) return;
@@ -684,20 +736,7 @@ export function mount(host) {
 
     let gitUpdated = false;
     try {
-      let isGlobal = false;
-      try {
-        const discResp = await fetchWithTimeout('/api/extensions/discover', {
-          headers: ctx?.getRequestHeaders?.() || {},
-        }, 10000);
-        if (discResp.ok) {
-          const list = await discResp.json();
-          const match = Array.isArray(list)
-            ? list.find((x) => x && (x.name === `third-party/${folderName}` || x.name === folderName))
-            : null;
-          if (match && match.type === 'global') isGlobal = true;
-        }
-      } catch (_) {}
-
+      const isGlobal = await detectExtensionGlobalFlag();
       const headers = {
         ...(ctx?.getRequestHeaders?.() || {}),
         'Content-Type': 'application/json',
@@ -745,35 +784,48 @@ export function mount(host) {
 
   async function checkExtensionUpdate({ silent = false } = {}) {
     if (isUpdating || disposed) return;
+    const ctx = getCtx();
     const statusEl = document.getElementById('sb_update_status');
     const checkBtn = document.getElementById('sb_btn_check_update');
     const updateBtn = document.getElementById('sb_btn_do_update');
     if (checkBtn && !silent) checkBtn.disabled = true;
     if (statusEl && !silent) statusEl.textContent = '正在检查更新...';
 
+    // 1. Live git check via ST/TauriTavern /api/extensions/version (zero CDN cache!)
+    let gitOutdated = false;
+    let gitChecked = false;
+    try {
+      const isGlobal = await detectExtensionGlobalFlag();
+      const vResp = await fetchWithTimeout('/api/extensions/version', {
+        method: 'POST',
+        headers: {
+          ...(ctx?.getRequestHeaders?.() || {}),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ extensionName: folderName, global: isGlobal }),
+      }, 15000);
+      if (vResp.ok) {
+        const vData = await vResp.json();
+        if (typeof vData?.isUpToDate === 'boolean') {
+          gitChecked = true;
+          gitOutdated = !vData.isUpToDate;
+        }
+      }
+    } catch (_) {}
+
+    // 2. Also fetch remote manifest.json for readable version number
     let remoteManifest = null;
     let lastErr = '';
-    for (const baseUrl of UPDATE_MANIFEST_URLS) {
-      try {
-        const resp = await fetchWithTimeout(`${baseUrl}?t=${Date.now()}`, { cache: 'no-store' }, 10000);
-        if (!resp.ok) {
-          lastErr = `HTTP ${resp.status}`;
-          continue;
-        }
-        const data = await resp.json();
-        if (data && data.version) {
-          remoteManifest = data;
-          break;
-        }
-      } catch (err) {
-        lastErr = err?.message || 'network error';
-      }
+    try {
+      remoteManifest = await fetchRemoteManifestNoCache();
+    } catch (err) {
+      lastErr = err?.message || 'network error';
     }
 
     if (disposed || isUpdating) return;
     if (checkBtn && !silent) checkBtn.disabled = false;
 
-    if (!remoteManifest) {
+    if (!gitChecked && !remoteManifest) {
       if (!silent) {
         const msg = `检查更新失败（${lastErr || '网络异常'}）`;
         if (statusEl) statusEl.textContent = msg;
@@ -782,15 +834,19 @@ export function mount(host) {
       return;
     }
 
-    const remoteVer = String(remoteManifest.version).trim();
-    if (compareSemver(remoteVer, localVersion) > 0) {
-      latestRemoteVersion = remoteVer;
-      const msg = `发现新版本 v${remoteVer}（当前 v${localVersion}），点「立即更新」即可热更新`;
+    const remoteVer = remoteManifest?.version ? String(remoteManifest.version).trim() : '';
+    const hasNewerSemver = Boolean(remoteVer && compareSemver(remoteVer, localVersion) > 0);
+    const hasUpdate = gitOutdated || hasNewerSemver;
+
+    if (hasUpdate) {
+      latestRemoteVersion = hasNewerSemver ? remoteVer : '';
+      const label = latestRemoteVersion ? `v${latestRemoteVersion}` : '新提交';
+      const msg = `发现更新（${label}，当前 v${localVersion}），点「立即更新」即可热更新`;
       if (statusEl) statusEl.textContent = msg;
       if (updateBtn) {
         updateBtn.style.display = 'inline-block';
         updateBtn.disabled = false;
-        updateBtn.textContent = `立即更新 v${remoteVer}`;
+        updateBtn.textContent = latestRemoteVersion ? `立即更新 v${latestRemoteVersion}` : '立即更新';
       }
       if (!silent) {
         window.toastr?.info?.(msg, '✦ 情感慢热状态栏有新版本');
