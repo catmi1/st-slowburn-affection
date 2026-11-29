@@ -20,50 +20,29 @@ const STANDARD_STAGES = new Set([
   '爱意渐深',
 ]);
 
-export function createDefaultFullRuleEntries() {
-  return [
-    {
-      id: 'sb_rule_pace',
-      name: '关系推进与慢热原则',
-      enabled: true,
-      content:
-        '参考 Social Penetration Theory 与 Interpersonal Process Model of Intimacy，严格约束关系推进。人物的心理与行为只能建立在当前关系基础上，普通往来须获得充分而持久的展开，禁止将相识默认写成恋爱的开端。\n' +
-        '关系升级须由此前正文持续呈现的共同经历与双向回应支撑，并体现对彼此认识的实质深化。本轮临时生成的感受不能充当升级依据，单次互动不能替代长期积累。前置条件不足时，维持现有关系，不提前调用下一阶段的相处方式。\n' +
-        '情绪投入与实际行为遵循同一关系尺度，旁白同样受此约束。禁止通过动机解释替超前亲昵辩护，禁止暗示尚未成立的爱情，禁止先写越界行为再补足理由。任何表达所体现的亲密程度超出已有关系，都须改写至当前阶段能够成立的范围。\n' +
-        '角色保持正常善意与独立生活，主动性用于参与事务和逐渐了解彼此。故事可以持续推进，关系不随篇幅或时间自动升级；已经积累的认识予以保留，尚未建立的亲近不得预支。本条目优先于追求甜度、提高情感浓度及制造暧昧的创作要求。',
-    },
-    {
-      id: 'sb_rule_score',
-      name: '计分与单轮上限',
-      enabled: true,
-      content:
-        '依据双方当前已经成立的情感状态确定基础分并累计；每轮仅在形成有效积累时最多+10分，允许一位小数，允许停滞或负分回退；1000分代表具备确立恋爱关系的条件，不自动产生爱情；已有恋爱关系正常承接。',
-    },
-    {
-      id: 'sb_rule_stages',
-      name: '情感阶段划分',
-      enabled: true,
-      content:
-        '阶段：<0负向关系｜0~99初识｜100~249熟悉｜250~449好感｜450~649暧昧｜650~850动情｜>850爱意渐深。',
-    },
-  ];
-}
+export const FULL_SLOWBURN_RULE = `参考 Social Penetration Theory 与 Interpersonal Process Model of Intimacy，严格约束关系推进。人物的心理与行为只能建立在当前关系基础上，普通往来须获得充分而持久的展开，禁止将相识默认写成恋爱的开端。
+关系升级须由此前正文持续呈现的共同经历与双向回应支撑，并体现对彼此认识的实质深化。本轮临时生成的感受不能充当升级依据，单次互动不能替代长期积累。前置条件不足时，维持现有关系，不提前调用下一阶段的相处方式。
+情绪投入与实际行为遵循同一关系尺度，旁白同样受此约束。禁止通过动机解释替超前亲昵辩护，禁止暗示尚未成立的爱情，禁止先写越界行为再补足理由。任何表达所体现的亲密程度超出已有关系，都须改写至当前阶段能够成立的范围。
+角色保持正常善意与独立生活，主动性用于参与事务和逐渐了解彼此。故事可以持续推进，关系不随篇幅或时间自动升级；已经积累的认识予以保留，尚未建立的亲近不得预支。本条目优先于追求甜度、提高情感浓度及制造暧昧的创作要求。
 
-export function createDefaultSlimRuleEntries() {
+依据双方当前已经成立的情感状态确定基础分并累计；每轮仅在形成有效积累时最多+10分，允许一位小数，允许停滞或负分回退；1000分代表具备确立恋爱关系的条件，不自动产生爱情；已有恋爱关系正常承接。
+阶段：<0负向关系｜0~99初识｜100~249熟悉｜250~449好感｜450~649暧昧｜650~850动情｜>850爱意渐深。`;
+
+export const SLIM_SLOWBURN_RULE = `严格按当前关系尺度推进心理与言行（旁白同受约束），禁止相识即暧昧、禁止预支未成立的亲密、禁止单次互动跳级；保持角色独立生活与判断，本规则优先于甜度与暧昧要求。
+计分：按既定关系定基础分；每轮仅有效积累时最多+10，允许1位小数、停滞或扣至负分；1000分仅代表具备确立恋爱关系条件，不自动成恋人；既有恋人正常承接。
+阶段：<0负向关系｜0~99初识｜100~249熟悉｜250~449好感｜450~649暧昧｜650~850动情｜>850爱意渐深。`;
+
+export function createDefaultRulePresets() {
   return [
     {
-      id: 'sb_rule_pace_slim',
-      name: '慢热原则（精简）',
-      enabled: true,
-      content:
-        '严格按当前关系尺度推进心理与言行（旁白同受约束），禁止相识即暧昧、禁止预支未成立的亲密、禁止单次互动跳级；保持角色独立生活与判断，本规则优先于甜度与暧昧要求。',
+      id: 'sb_preset_full',
+      name: '完整原版',
+      content: FULL_SLOWBURN_RULE,
     },
     {
-      id: 'sb_rule_score_slim',
-      name: '计分与阶段（精简）',
-      enabled: true,
-      content:
-        '计分：按既定关系定基础分；每轮仅有效积累时最多+10，允许1位小数、停滞或扣至负分；1000分仅代表具备确立恋爱关系条件，不自动成恋人；既有恋人正常承接。\n阶段：<0负向关系｜0~99初识｜100~249熟悉｜250~449好感｜450~649暧昧｜650~850动情｜>850爱意渐深。',
+      id: 'sb_preset_slim',
+      name: '精简省流',
+      content: SLIM_SLOWBURN_RULE,
     },
   ];
 }
@@ -76,31 +55,30 @@ export function stripOuterSlowBurnWrapper(text) {
     .trim();
 }
 
-export function normalizeRuleEntries(entries) {
-  if (!Array.isArray(entries)) return createDefaultFullRuleEntries();
+export function normalizeRulePresets(presets) {
+  if (!Array.isArray(presets) || presets.length === 0) return createDefaultRulePresets();
   const out = [];
   const usedIds = new Set();
-  for (let i = 0; i < entries.length; i++) {
-    const item = entries[i];
+  for (let i = 0; i < presets.length; i++) {
+    const item = presets[i];
     if (!item || typeof item !== 'object') continue;
-    const name = String(item.name || '').trim().slice(0, 60) || `规则条目 ${i + 1}`;
-    const content = typeof item.content === 'string' ? item.content : '';
+    const name = String(item.name || '').trim().slice(0, 60) || `规则 ${i + 1}`;
+    const content = typeof item.content === 'string' ? stripOuterSlowBurnWrapper(item.content) : '';
     let id = typeof item.id === 'string' && item.id.trim()
       ? item.id.trim()
-      : `sb_rule_${i}_${Math.random().toString(36).slice(2, 7)}`;
+      : `sb_preset_${i}_${Math.random().toString(36).slice(2, 7)}`;
     while (usedIds.has(id)) {
       id = `${id}_${i}`;
     }
     usedIds.add(id);
-    const enabled = !(item.enabled === false || item.enabled === 'false' || item.enabled === 0);
-    out.push({
-      id,
-      name,
-      enabled,
-      content,
-    });
+    out.push({ id, name, content });
   }
-  return out;
+  return out.length > 0 ? out : createDefaultRulePresets();
+}
+
+export function getActiveRulePreset(presets, activeId) {
+  const list = normalizeRulePresets(presets);
+  return list.find((p) => p.id === activeId) || list[0];
 }
 
 export function compareSemver(a, b) {
@@ -477,14 +455,9 @@ export function mergeCharacterInChars(chars, fromName, toName) {
 
 export function buildPromptPayload(chars, options = {}) {
   const outputMode = options.outputMode === 'compact' ? 'compact' : 'detailed';
-  const entries = normalizeRuleEntries(options.ruleEntries);
-  const enabledBlocks = entries
-    .filter((e) => e.enabled && e.content.trim())
-    .map((e) => e.content.trim());
-
-  const ruleText = enabledBlocks.length > 0
-    ? `<情感慢热>\n${enabledBlocks.join('\n\n')}\n</情感慢热>`
-    : '';
+  const active = getActiveRulePreset(options.rulePresets, options.activeRuleId);
+  const body = stripOuterSlowBurnWrapper(active?.content || '');
+  const ruleText = body ? `<情感慢热>\n${body}\n</情感慢热>` : '';
 
   const names = Object.keys(chars || {});
   let stateBlock;

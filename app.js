@@ -3,7 +3,7 @@
  * Receives `core` from index.js bootstrapper so cache-busted hot reloads replace both core and UI cleanly.
  */
 
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.1.1';
 
 const EXT_KEY = 'slowburn_affection';
 const REPO_SLUG = 'catmi1/st-slowburn-affection';
@@ -24,14 +24,14 @@ export function mount(host) {
     clampScore,
     cloneChars,
     compareSemver,
-    createDefaultFullRuleEntries,
-    createDefaultSlimRuleEntries,
+    createDefaultRulePresets,
     formatDelta,
+    getActiveRulePreset,
     getLatestSnapshotBefore,
     getMessageSnapshot,
     hashText,
     mergeCharacterInChars,
-    normalizeRuleEntries,
+    normalizeRulePresets,
     parseSlowBurnBlock,
     recomputeFollowingSnapshots,
     round1,
@@ -64,11 +64,13 @@ export function mount(host) {
   function getSettings() {
     const ctx = getCtx();
     if (!ctx || !ctx.extensionSettings) {
+      const defaults = createDefaultRulePresets();
       return {
         globalEnabled: true,
         outputMode: 'detailed',
         autoHideStreaming: true,
-        ruleEntries: createDefaultFullRuleEntries(),
+        rulePresets: defaults,
+        activeRuleId: defaults[0].id,
         disabledCards: {},
         hideBarCards: {},
       };
@@ -83,24 +85,29 @@ export function mount(host) {
     if (!s.disabledCards || typeof s.disabledCards !== 'object') s.disabledCards = {};
     if (!s.hideBarCards || typeof s.hideBarCards !== 'object') s.hideBarCards = {};
 
-    // Migrate v1.0.x promptMode/customRule -> preset-style ruleEntries (normalize once to preserve references)
-    if (!Array.isArray(s.ruleEntries)) {
+    // Initialize or migrate older settings into selectable rulePresets
+    if (!Array.isArray(s.rulePresets) || s.rulePresets.length === 0) {
+      const presets = createDefaultRulePresets();
+      let activeId = presets[0].id;
       if (s.promptMode === 'custom' && typeof s.customRule === 'string' && s.customRule.trim()) {
-        s.ruleEntries = [{
-          id: 'sb_rule_migrated_custom',
+        presets.push({
+          id: 'sb_preset_custom_migrated',
           name: '我的自定义规则',
-          enabled: true,
           content: stripOuterSlowBurnWrapper(s.customRule),
-        }];
+        });
+        activeId = 'sb_preset_custom_migrated';
       } else if (s.promptMode === 'slim') {
-        s.ruleEntries = createDefaultSlimRuleEntries();
-      } else {
-        s.ruleEntries = createDefaultFullRuleEntries();
+        activeId = presets[1].id;
       }
+      s.rulePresets = presets;
+      s.activeRuleId = activeId;
       settingsNormalized = true;
       ctx.saveSettingsDebounced?.();
     } else if (!settingsNormalized) {
-      s.ruleEntries = normalizeRuleEntries(s.ruleEntries);
+      s.rulePresets = normalizeRulePresets(s.rulePresets);
+      if (!s.rulePresets.some((p) => p.id === s.activeRuleId)) {
+        s.activeRuleId = s.rulePresets[0].id;
+      }
       settingsNormalized = true;
     }
     return s;
@@ -236,7 +243,8 @@ export function mount(host) {
     const s = getSettings();
     const { chars } = getLatestStateForChat();
     const payload = buildPromptPayload(chars, {
-      ruleEntries: s.ruleEntries,
+      rulePresets: s.rulePresets,
+      activeRuleId: s.activeRuleId,
       outputMode: s.outputMode,
     });
     ctx.setExtensionPrompt(PROMPT_KEY, payload, 1, 1, false, 0);
@@ -798,140 +806,28 @@ export function mount(host) {
     }
   }
 
-  function renderRuleEntriesList() {
-    const box = document.getElementById('sb_rule_list');
-    const summaryEl = document.getElementById('sb_rule_summary');
-    if (!box) return;
+  function renderRulePresetSelector() {
+    const sel = document.getElementById('sb_rule_select');
+    const delBtn = document.getElementById('sb_btn_del_rule');
+    if (!sel) return;
 
     const s = getSettings();
-    const entries = s.ruleEntries;
-    const enabledCount = entries.filter((e) => e.enabled && e.content.trim()).length;
-    const enabledChars = entries
-      .filter((e) => e.enabled)
-      .reduce((acc, e) => acc + e.content.trim().length, 0);
+    const presets = s.rulePresets;
+    const active = getActiveRulePreset(presets, s.activeRuleId);
+    s.activeRuleId = active.id;
 
-    if (summaryEl) {
-      summaryEl.textContent = enabledCount === 0
-        ? `⚠️ 已关闭全部条目（0/${entries.length}），仅保留计分护栏与状态栏`
-        : `已启用 ${enabledCount}/${entries.length} 条 · 约 ${enabledChars} 字`;
+    sel.innerHTML = '';
+    for (const p of presets) {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = `${p.name}（约${p.content.trim().length}字）`;
+      if (p.id === active.id) opt.selected = true;
+      sel.appendChild(opt);
     }
 
-    box.innerHTML = '';
-    if (entries.length === 0) {
-      box.innerHTML = '<div class="sb-note">当前无规则条目（点「+ 新增条目」或「恢复原版」添加）。</div>';
-      return;
+    if (delBtn) {
+      delBtn.disabled = presets.length <= 1;
     }
-
-    entries.forEach((entry, idx) => {
-      const entryId = entry.id;
-      const row = document.createElement('div');
-      row.className = 'sb-char-item';
-
-      const left = document.createElement('label');
-      left.className = 'sb-rule-left';
-      const cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.checked = entry.enabled;
-      cb.addEventListener('change', () => {
-        const list = getSettings().ruleEntries;
-        const target = list.find((e) => e.id === entryId);
-        if (!target) return;
-        target.enabled = cb.checked;
-        saveSettings();
-        refreshPrompt();
-        renderRuleEntriesList();
-      });
-
-      const infoSpan = document.createElement('span');
-      infoSpan.className = 'sb-rule-title';
-      infoSpan.innerHTML = `<strong>${escapeHtml(entry.name)}</strong> <span class="sb-note">(${entry.content.trim().length}字)</span>`;
-      left.appendChild(cb);
-      left.appendChild(infoSpan);
-
-      const actions = document.createElement('div');
-      actions.className = 'sb-char-actions';
-
-      const editBtn = document.createElement('button');
-      editBtn.type = 'button';
-      editBtn.className = 'sb-mini-btn';
-      editBtn.textContent = '改';
-      editBtn.addEventListener('click', () => {
-        const current = getSettings().ruleEntries.find((e) => e.id === entryId);
-        if (!current) return;
-        openInlineForm('sb_rule_inline_form', {
-          title: `编辑条目「${current.name}」`,
-          fields: [
-            { name: 'name', label: '条目名称', value: current.name },
-            { name: 'content', label: '规则正文', value: current.content, multiline: true, rows: 6 },
-          ],
-          onSubmit: ({ name, content }) => {
-            const target = getSettings().ruleEntries.find((e) => e.id === entryId);
-            if (!target) return true;
-            target.name = String(name || '').trim() || target.name;
-            target.content = String(content ?? '').trim();
-            saveSettings();
-            refreshPrompt();
-            renderRuleEntriesList();
-            window.toastr?.success?.(`已保存条目「${target.name}」`);
-            return true;
-          },
-        });
-      });
-
-      const upBtn = document.createElement('button');
-      upBtn.type = 'button';
-      upBtn.className = 'sb-mini-btn';
-      upBtn.textContent = '↑';
-      upBtn.disabled = idx === 0;
-      upBtn.addEventListener('click', () => {
-        const list = getSettings().ruleEntries;
-        const curIdx = list.findIndex((e) => e.id === entryId);
-        if (curIdx <= 0) return;
-        [list[curIdx - 1], list[curIdx]] = [list[curIdx], list[curIdx - 1]];
-        saveSettings();
-        refreshPrompt();
-        renderRuleEntriesList();
-      });
-
-      const downBtn = document.createElement('button');
-      downBtn.type = 'button';
-      downBtn.className = 'sb-mini-btn';
-      downBtn.textContent = '↓';
-      downBtn.disabled = idx === entries.length - 1;
-      downBtn.addEventListener('click', () => {
-        const list = getSettings().ruleEntries;
-        const curIdx = list.findIndex((e) => e.id === entryId);
-        if (curIdx < 0 || curIdx >= list.length - 1) return;
-        [list[curIdx], list[curIdx + 1]] = [list[curIdx + 1], list[curIdx]];
-        saveSettings();
-        refreshPrompt();
-        renderRuleEntriesList();
-      });
-
-      const delBtn = document.createElement('button');
-      delBtn.type = 'button';
-      delBtn.className = 'sb-mini-btn';
-      delBtn.textContent = '删';
-      delBtn.addEventListener('click', () => {
-        const list = getSettings().ruleEntries;
-        const curIdx = list.findIndex((e) => e.id === entryId);
-        if (curIdx < 0) return;
-        const [removed] = list.splice(curIdx, 1);
-        saveSettings();
-        refreshPrompt();
-        renderRuleEntriesList();
-        window.toastr?.info?.(`已删除条目「${removed.name}」`);
-      });
-
-      actions.appendChild(editBtn);
-      actions.appendChild(upBtn);
-      actions.appendChild(downBtn);
-      actions.appendChild(delBtn);
-
-      row.appendChild(left);
-      row.appendChild(actions);
-      box.appendChild(row);
-    });
   }
 
   function renderSettingsCharsList(force = false) {
@@ -1092,26 +988,23 @@ export function mount(host) {
             <label><input type="checkbox" id="sb_card_hide_bar"> 仅本卡隐藏状态栏</label>
           </div>
           <div class="sb-row">
+            <span>慢热规则：</span>
+            <select id="sb_rule_select" class="sb-select"></select>
+          </div>
+          <div class="sb-actions-bar">
+            <button type="button" class="sb-mini-btn" id="sb_btn_edit_rule">修改当前</button>
+            <button type="button" class="sb-mini-btn" id="sb_btn_add_rule">+ 新增规则</button>
+            <button type="button" class="sb-mini-btn" id="sb_btn_del_rule">删除当前</button>
+            <button type="button" class="sb-mini-btn" id="sb_btn_reset_rules">重置默认</button>
+          </div>
+          <div id="sb_rule_inline_form" class="sb-inline-form" style="display:none;"></div>
+          <div class="sb-row">
             <span>状态栏字段：</span>
             <select id="sb_output_mode" class="sb-select">
               <option value="detailed" ${s.outputMode === 'detailed' ? 'selected' : ''}>完整 7 项（含依据/心声/概述）</option>
               <option value="compact" ${s.outputMode === 'compact' ? 'selected' : ''}>极简 4 项（仅分数与关系）</option>
             </select>
           </div>
-          <hr style="opacity:0.2;margin:2px 0;">
-          <div class="sb-row">
-            <div>
-              <b>慢热规则条目</b>
-              <div id="sb_rule_summary" class="sb-note"></div>
-            </div>
-            <div class="sb-actions-bar">
-              <button type="button" class="sb-mini-btn" id="sb_btn_add_rule">+ 新增条目</button>
-              <button type="button" class="sb-mini-btn" id="sb_btn_preset_full">恢复原版</button>
-              <button type="button" class="sb-mini-btn" id="sb_btn_preset_slim">精简预设</button>
-            </div>
-          </div>
-          <div id="sb_rule_inline_form" class="sb-inline-form" style="display:none;"></div>
-          <div id="sb_rule_list" class="sb-char-table"></div>
           <hr style="opacity:0.2;margin:2px 0;">
           <div class="sb-row">
             <b>当前聊天人物档案</b>
@@ -1132,7 +1025,7 @@ export function mount(host) {
     wrapper.querySelector('.inline-drawer-toggle')?.addEventListener('click', () => {
       setTimeout(() => {
         if (disposed) return;
-        renderRuleEntriesList();
+        renderRulePresetSelector();
         renderSettingsCharsList(true);
       }, 50);
     });
@@ -1189,52 +1082,107 @@ export function mount(host) {
       refreshPrompt();
     });
 
-    document.getElementById('sb_btn_add_rule')?.addEventListener('click', () => {
+    document.getElementById('sb_rule_select')?.addEventListener('change', (e) => {
+      const st = getSettings();
+      st.activeRuleId = e.target.value;
+      saveSettings();
+      refreshPrompt();
+      const form = document.getElementById('sb_rule_inline_form');
+      if (form) {
+        form.style.display = 'none';
+        form.innerHTML = '';
+      }
+      renderRulePresetSelector();
+    });
+
+    document.getElementById('sb_btn_edit_rule')?.addEventListener('click', () => {
+      const st = getSettings();
+      const active = getActiveRulePreset(st.rulePresets, st.activeRuleId);
+      const targetId = active.id;
       openInlineForm('sb_rule_inline_form', {
-        title: '新增自定义规则条目',
+        title: `修改规则「${active.name}」`,
         fields: [
-          { name: 'name', label: '条目名称', placeholder: '例如：特殊相处约束' },
-          { name: 'content', label: '规则正文', placeholder: '写下希望 AI 遵守的规则...', multiline: true, rows: 5 },
+          { name: 'name', label: '选项名称', value: active.name },
+          { name: 'content', label: '规则内容', value: active.content, multiline: true, rows: 6 },
         ],
         onSubmit: ({ name, content }) => {
-          const cleanTitle = String(name || '').trim();
-          const cleanBody = String(content || '').trim();
-          if (!cleanTitle || !cleanBody) {
-            window.toastr?.warning?.('请填写条目名称和正文');
+          const list = getSettings().rulePresets;
+          const target = list.find((p) => p.id === targetId);
+          if (!target) return true;
+          const cleanName = String(name || '').trim().slice(0, 60);
+          if (!cleanName) {
+            window.toastr?.warning?.('请填写选项名称');
             return false;
           }
-          const st = getSettings();
-          st.ruleEntries.push({
-            id: `sb_rule_${Date.now()}`,
-            name: cleanTitle.slice(0, 60),
-            enabled: true,
-            content: cleanBody,
-          });
+          target.name = cleanName;
+          target.content = stripOuterSlowBurnWrapper(content);
           saveSettings();
           refreshPrompt();
-          renderRuleEntriesList();
-          window.toastr?.success?.(`已新增条目「${cleanTitle}」`);
+          renderRulePresetSelector();
+          window.toastr?.success?.(`已保存规则「${target.name}」`);
           return true;
         },
       });
     });
 
-    document.getElementById('sb_btn_preset_full')?.addEventListener('click', () => {
+    document.getElementById('sb_btn_add_rule')?.addEventListener('click', () => {
       const st = getSettings();
-      st.ruleEntries = createDefaultFullRuleEntries();
-      saveSettings();
-      refreshPrompt();
-      renderRuleEntriesList();
-      window.toastr?.success?.('已恢复默认原版 3 条规则');
+      const active = getActiveRulePreset(st.rulePresets, st.activeRuleId);
+      openInlineForm('sb_rule_inline_form', {
+        title: '新增自定义慢热规则',
+        fields: [
+          { name: 'name', label: '选项名称', placeholder: '例如：极慢热纯爱 / 快节奏甜文' },
+          { name: 'content', label: '规则内容（已预填当前规则方便改）', value: active.content, multiline: true, rows: 6 },
+        ],
+        onSubmit: ({ name, content }) => {
+          const cleanName = String(name || '').trim().slice(0, 60);
+          const cleanBody = stripOuterSlowBurnWrapper(content);
+          if (!cleanName || !cleanBody) {
+            window.toastr?.warning?.('请填写选项名称和规则内容');
+            return false;
+          }
+          const curSettings = getSettings();
+          const newId = `sb_preset_${Date.now()}`;
+          curSettings.rulePresets.push({
+            id: newId,
+            name: cleanName,
+            content: cleanBody,
+          });
+          curSettings.activeRuleId = newId;
+          saveSettings();
+          refreshPrompt();
+          renderRulePresetSelector();
+          window.toastr?.success?.(`已新增并切换到「${cleanName}」`);
+          return true;
+        },
+      });
     });
 
-    document.getElementById('sb_btn_preset_slim')?.addEventListener('click', () => {
+    document.getElementById('sb_btn_del_rule')?.addEventListener('click', () => {
       const st = getSettings();
-      st.ruleEntries = createDefaultSlimRuleEntries();
+      if (st.rulePresets.length <= 1) {
+        window.toastr?.warning?.('至少保留 1 条慢热规则');
+        return;
+      }
+      const idx = st.rulePresets.findIndex((p) => p.id === st.activeRuleId);
+      if (idx < 0) return;
+      const [removed] = st.rulePresets.splice(idx, 1);
+      st.activeRuleId = st.rulePresets[Math.max(0, idx - 1)].id;
       saveSettings();
       refreshPrompt();
-      renderRuleEntriesList();
-      window.toastr?.success?.('已切换精简省流 2 条规则');
+      renderRulePresetSelector();
+      window.toastr?.info?.(`已删除规则「${removed.name}」`);
+    });
+
+    document.getElementById('sb_btn_reset_rules')?.addEventListener('click', () => {
+      const st = getSettings();
+      const defaults = createDefaultRulePresets();
+      st.rulePresets = defaults;
+      st.activeRuleId = defaults[0].id;
+      saveSettings();
+      refreshPrompt();
+      renderRulePresetSelector();
+      window.toastr?.success?.('已重置为默认规则（完整原版 / 精简省流）');
     });
 
     document.getElementById('sb_btn_add')?.addEventListener('click', () => {
@@ -1315,7 +1263,7 @@ export function mount(host) {
       });
     });
 
-    renderRuleEntriesList();
+    renderRulePresetSelector();
     renderSettingsCharsList(true);
   }
 

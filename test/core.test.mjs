@@ -4,11 +4,11 @@ import {
   applyTurnUpdates,
   buildPromptPayload,
   compareSemver,
-  createDefaultFullRuleEntries,
-  createDefaultSlimRuleEntries,
+  createDefaultRulePresets,
+  getActiveRulePreset,
   getMessageSnapshot,
   mergeCharacterInChars,
-  normalizeRuleEntries,
+  normalizeRulePresets,
   parseSlowBurnBlock,
   recomputeFollowingSnapshots,
   resolveCharacterName,
@@ -31,8 +31,8 @@ assert.equal(stageFromScore(650), '动情');
 assert.equal(stageFromScore(850), '动情');
 assert.equal(stageFromScore(850.1), '爱意渐深');
 
-assert.ok(compareSemver('1.1.0', '1.0.3') > 0);
-assert.equal(compareSemver('1.1.0', 'v1.1.0'), 0);
+assert.ok(compareSemver('1.1.1', '1.1.0') > 0);
+assert.equal(compareSemver('1.1.1', 'v1.1.1'), 0);
 assert.ok(compareSemver('1.0.9', '1.1.0') < 0);
 
 // 2. Parse full 7-field, fullwidth pipes, /1000 suffix, shorthand, and truncated unclosed <sb>
@@ -119,43 +119,28 @@ const merged = mergeCharacterInChars({ 林晚: turn2.chars['林晚'], 晚晚: { 
 assert.equal(merged['林晚'].score, 140);
 assert.equal(Object.keys(merged).length, 1);
 
-// 9. Preset-style modular rule entries (add/disable/reorder/slim)
-const fullEntries = createDefaultFullRuleEntries();
-const slimEntries = createDefaultSlimRuleEntries();
-assert.equal(fullEntries.length, 3);
-assert.equal(slimEntries.length, 2);
-
-const customEntries = normalizeRuleEntries([
-  ...fullEntries.map((e, i) => (i === 0 ? { ...e, enabled: false } : e)),
-  { id: 'custom1', name: '额外约束', enabled: true, content: '禁止叫外号' },
+// 9. Selectable custom rule presets (switch, rename, add, delete, fallback)
+const defaults = createDefaultRulePresets();
+assert.equal(defaults.length, 2);
+const withCustom = normalizeRulePresets([
+  ...defaults,
+  { id: 'sweet', name: '快节奏甜文', content: '<情感慢热>\n互动轻松甜一点\n</情感慢热>' },
 ]);
-const fullPrompt = buildPromptPayload(turn2.chars, { ruleEntries: fullEntries, outputMode: 'detailed' });
-const slimPrompt = buildPromptPayload(turn2.chars, { ruleEntries: slimEntries, outputMode: 'compact' });
-const customPrompt = buildPromptPayload(turn2.chars, { ruleEntries: customEntries, outputMode: 'detailed' });
+assert.equal(withCustom[2].content, '互动轻松甜一点');
+assert.equal(getActiveRulePreset(withCustom, 'missing').id, 'sb_preset_full');
+
+const fullPrompt = buildPromptPayload(turn2.chars, { rulePresets: withCustom, activeRuleId: 'sb_preset_full', outputMode: 'detailed' });
+const slimPrompt = buildPromptPayload(turn2.chars, { rulePresets: withCustom, activeRuleId: 'sb_preset_slim', outputMode: 'compact' });
+const sweetPrompt = buildPromptPayload(turn2.chars, { rulePresets: withCustom, activeRuleId: 'sweet', outputMode: 'detailed' });
 
 assert.ok(fullPrompt.includes('林晚: 135.5/1000 | 熟悉'));
 assert.ok(!fullPrompt.includes('主动递伞'));
 assert.ok(slimPrompt.length < fullPrompt.length);
-assert.ok(!customPrompt.includes('Social Penetration Theory')); // disabled entry 0 omitted!
-assert.ok(customPrompt.includes('禁止叫外号'));                   // added custom entry included!
+assert.ok(sweetPrompt.includes('互动轻松甜一点'));
+assert.ok(!sweetPrompt.includes('<情感慢热>\n<情感慢热>'));
+assert.equal(stripOuterSlowBurnWrapper('<情感慢热>\n正文\n</情感慢热>'), '正文');
 
-// 10. All entries disabled -> no <情感慢热> block, state + output rules preserved
-const allDisabled = fullEntries.map((e) => ({ ...e, enabled: false }));
-const disabledPrompt = buildPromptPayload(turn2.chars, { ruleEntries: allDisabled, outputMode: 'detailed' });
-assert.ok(!disabledPrompt.includes('<情感慢热>'));
-assert.ok(disabledPrompt.includes('林晚: 135.5/1000 | 熟悉'));
-
-// 11. normalizeRuleEntries edge cases + migration wrapper stripping
-const badNorm = normalizeRuleEntries([
-  { id: 'x', name: 'A', enabled: 'false', content: { bad: 1 } },
-  { id: 'x', name: 'B', enabled: true, content: 'ok' },
-]);
-assert.equal(badNorm[0].enabled, false);
-assert.equal(badNorm[0].content, '');
-assert.notEqual(badNorm[0].id, badNorm[1].id);
-assert.equal(stripOuterSlowBurnWrapper('<情感慢热>\n规则正文\n</情感慢热>'), '规则正文');
-
-console.log('ALL_V110_TESTS_PASSED', {
+console.log('ALL_V111_TESTS_PASSED', {
   fullPromptChars: fullPrompt.length,
   slimPromptChars: slimPrompt.length,
 });
