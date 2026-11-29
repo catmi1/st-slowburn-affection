@@ -3,18 +3,21 @@ import {
   SB_STREAM_HIDE_REGEX,
   applyTurnUpdates,
   buildPromptPayload,
-  convertFromMvuStatData,
-  getLatestSnapshotBefore,
+  compareSemver,
+  createDefaultFullRuleEntries,
+  createDefaultSlimRuleEntries,
   getMessageSnapshot,
   mergeCharacterInChars,
+  normalizeRuleEntries,
   parseSlowBurnBlock,
   recomputeFollowingSnapshots,
   resolveCharacterName,
   stageFromScore,
+  stripOuterSlowBurnWrapper,
   stripSlowBurnTags,
 } from '../core.js';
 
-// 1. Stage boundaries
+// 1. Stage boundaries & semver comparison
 assert.equal(stageFromScore(-0.1), '负向关系');
 assert.equal(stageFromScore(0), '初识');
 assert.equal(stageFromScore(99.9), '初识');
@@ -27,6 +30,10 @@ assert.equal(stageFromScore(649.9), '暧昧');
 assert.equal(stageFromScore(650), '动情');
 assert.equal(stageFromScore(850), '动情');
 assert.equal(stageFromScore(850.1), '爱意渐深');
+
+assert.ok(compareSemver('1.1.0', '1.0.3') > 0);
+assert.equal(compareSemver('1.1.0', 'v1.1.0'), 0);
+assert.ok(compareSemver('1.0.9', '1.1.0') < 0);
 
 // 2. Parse full 7-field, fullwidth pipes, /1000 suffix, shorthand, and truncated unclosed <sb>
 const reply = `她轻轻点点头，把伞递了过来。
@@ -58,7 +65,6 @@ assert.equal('正文\n<sb>未闭合流式'.replace(streamRe, ''), '正文\n');
 
 // 4. Hard guardrail: +10 cap, renaming bypass blocked, stage auto-correction, off-screen preserved
 const turn1 = applyTurnUpdates({}, parsed.entries, 1);
-// Model tries renaming "林晚（学姐）" to jump +500 AND writes wrong standard stage "初识"
 const turn2 = applyTurnUpdates(
   turn1.chars,
   [
@@ -67,19 +73,18 @@ const turn2 = applyTurnUpdates(
   ],
   2
 );
-assert.equal(Object.keys(turn2.chars).length, 3); // NO duplicate 林晚（学姐） created!
-assert.equal(turn2.chars['林晚'].score, 135.5);   // clamped to +10 total!
+assert.equal(Object.keys(turn2.chars).length, 3);
+assert.equal(turn2.chars['林晚'].score, 135.5);
 assert.equal(turn2.chars['林晚'].delta, 10);
-assert.equal(turn2.chars['林晚'].stage, '熟悉');   // auto-corrected from wrong standard stage!
+assert.equal(turn2.chars['林晚'].stage, '熟悉');
 assert.equal(turn2.chars['苏澄'].score, -5.2);
 assert.equal(turn2.chars['苏澄'].delta, 0);
 assert.equal(turn2.chars['苏澄'].reason, '无');
 
-// Custom relationship label ("已有恋人") must be preserved
 const loverTurn = applyTurnUpdates({}, [{ name: '白露', score: 600, delta: 0, stage: '已有恋人', reason: '既有关系', monologue: '一直都在', summary: '日常' }], 1);
 assert.equal(loverTurn.chars['白露'].stage, '已有恋人');
 
-// 5. Strict swipe isolation (swipe 1 without data must NOT leak swipe 0's snapshot)
+// 5. Strict swipe isolation
 const msgWithSwipes = {
   is_user: false,
   swipe_id: 1,
@@ -89,7 +94,7 @@ assert.equal(getMessageSnapshot(msgWithSwipes), null);
 msgWithSwipes.swipe_id = 0;
 assert.equal(getMessageSnapshot(msgWithSwipes).chars['林晚'].score, 125.5);
 
-// 6. Multi-hop alias chain (A -> B -> C) & cycle safety
+// 6. Multi-hop alias chain & cycle safety
 assert.equal(resolveCharacterName('A', { C: { score: 10 } }, { A: 'B', B: 'C' }), 'C');
 assert.equal(resolveCharacterName('X', {}, { X: 'Y', Y: 'X' }), 'X');
 
@@ -103,37 +108,54 @@ const chatArr = [
   { is_user: false, swipe_id: 0, extra: { slowburn: { swipes: { 0: floor2 } } } },
   { is_user: false, swipe_id: 0, extra: { slowburn: { swipes: { 0: floor3 } } } },
 ];
-// Edit floor 1 from 100 -> 200 and cascade!
 chatArr[1].extra.slowburn.swipes[0].chars['林晚'].score = 200;
 const touched = recomputeFollowingSnapshots(chatArr, 1);
 assert.deepEqual(touched, [2, 3]);
 assert.equal(chatArr[2].extra.slowburn.swipes[0].chars['林晚'].score, 205);
 assert.equal(chatArr[3].extra.slowburn.swipes[0].chars['林晚'].score, 209);
 
-// 8. Alias merge & MVU migration & prompt compactness
+// 8. Alias merge
 const merged = mergeCharacterInChars({ 林晚: turn2.chars['林晚'], 晚晚: { score: 140, delta: 4, stage: '熟悉', reason: '聊', monologue: '开心', summary: '聊', lastFloor: 4 } }, '晚晚', '林晚');
 assert.equal(merged['林晚'].score, 140);
 assert.equal(Object.keys(merged).length, 1);
 
-const migrated = convertFromMvuStatData({
-  情感档案: {
-    $meta: { extensible: true },
-    林晚: { 累计进度: [320.4, 'desc'], 本轮变化: 4.2, 当前关系: '好感', 变化依据: '送热茶', 内心独白: '暖', 概述: '喝茶' },
-  },
-}, 10);
-assert.equal(migrated['林晚'].score, 320.4);
+// 9. Preset-style modular rule entries (add/disable/reorder/slim)
+const fullEntries = createDefaultFullRuleEntries();
+const slimEntries = createDefaultSlimRuleEntries();
+assert.equal(fullEntries.length, 3);
+assert.equal(slimEntries.length, 2);
 
-const fullPrompt = buildPromptPayload(turn2.chars, { promptMode: 'full', outputMode: 'detailed' });
-const slimPrompt = buildPromptPayload(turn2.chars, { promptMode: 'slim', outputMode: 'compact' });
-const customPrompt = buildPromptPayload(turn2.chars, { promptMode: 'custom', customRule: '<自定义慢热>\n按我自己的节奏来\n</自定义慢热>' });
-const emptyCustomPrompt = buildPromptPayload(turn2.chars, { promptMode: 'custom', customRule: '   ' });
+const customEntries = normalizeRuleEntries([
+  ...fullEntries.map((e, i) => (i === 0 ? { ...e, enabled: false } : e)),
+  { id: 'custom1', name: '额外约束', enabled: true, content: '禁止叫外号' },
+]);
+const fullPrompt = buildPromptPayload(turn2.chars, { ruleEntries: fullEntries, outputMode: 'detailed' });
+const slimPrompt = buildPromptPayload(turn2.chars, { ruleEntries: slimEntries, outputMode: 'compact' });
+const customPrompt = buildPromptPayload(turn2.chars, { ruleEntries: customEntries, outputMode: 'detailed' });
+
 assert.ok(fullPrompt.includes('林晚: 135.5/1000 | 熟悉'));
 assert.ok(!fullPrompt.includes('主动递伞'));
 assert.ok(slimPrompt.length < fullPrompt.length);
-assert.ok(customPrompt.includes('按我自己的节奏来'));
-assert.equal(emptyCustomPrompt, fullPrompt);
+assert.ok(!customPrompt.includes('Social Penetration Theory')); // disabled entry 0 omitted!
+assert.ok(customPrompt.includes('禁止叫外号'));                   // added custom entry included!
 
-console.log('ALL_REGRESSION_TESTS_PASSED', {
+// 10. All entries disabled -> no <情感慢热> block, state + output rules preserved
+const allDisabled = fullEntries.map((e) => ({ ...e, enabled: false }));
+const disabledPrompt = buildPromptPayload(turn2.chars, { ruleEntries: allDisabled, outputMode: 'detailed' });
+assert.ok(!disabledPrompt.includes('<情感慢热>'));
+assert.ok(disabledPrompt.includes('林晚: 135.5/1000 | 熟悉'));
+
+// 11. normalizeRuleEntries edge cases + migration wrapper stripping
+const badNorm = normalizeRuleEntries([
+  { id: 'x', name: 'A', enabled: 'false', content: { bad: 1 } },
+  { id: 'x', name: 'B', enabled: true, content: 'ok' },
+]);
+assert.equal(badNorm[0].enabled, false);
+assert.equal(badNorm[0].content, '');
+assert.notEqual(badNorm[0].id, badNorm[1].id);
+assert.equal(stripOuterSlowBurnWrapper('<情感慢热>\n规则正文\n</情感慢热>'), '规则正文');
+
+console.log('ALL_V110_TESTS_PASSED', {
   fullPromptChars: fullPrompt.length,
   slimPromptChars: slimPrompt.length,
 });

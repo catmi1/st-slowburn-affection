@@ -339,3 +339,24 @@
   font-weight: 600;
 }
 
+.sb-btn-accent {
+  font-weight: 600;
+  border-color: currentColor;
+  background: rgba(167, 139, 250, 0.22);
+}
+
+.sb-rule-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  flex: 1;
+  min-width: 120px;
+}
+
+.sb-rule-title {
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+

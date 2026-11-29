@@ -1,5 +1,5 @@
 /**
- * Pure core engine for SlowBurn Affection Tracker (no DOM / SillyTavern globals).
+ * Pure core engine for ✦ 情感慢热状态栏 (no DOM / SillyTavern globals).
  * Designed for 100% isolation from MVU (stat_data) and ST-Prompt-Template (EJS).
  */
 
@@ -19,6 +19,100 @@ const STANDARD_STAGES = new Set([
   '动情',
   '爱意渐深',
 ]);
+
+export function createDefaultFullRuleEntries() {
+  return [
+    {
+      id: 'sb_rule_pace',
+      name: '关系推进与慢热原则',
+      enabled: true,
+      content:
+        '参考 Social Penetration Theory 与 Interpersonal Process Model of Intimacy，严格约束关系推进。人物的心理与行为只能建立在当前关系基础上，普通往来须获得充分而持久的展开，禁止将相识默认写成恋爱的开端。\n' +
+        '关系升级须由此前正文持续呈现的共同经历与双向回应支撑，并体现对彼此认识的实质深化。本轮临时生成的感受不能充当升级依据，单次互动不能替代长期积累。前置条件不足时，维持现有关系，不提前调用下一阶段的相处方式。\n' +
+        '情绪投入与实际行为遵循同一关系尺度，旁白同样受此约束。禁止通过动机解释替超前亲昵辩护，禁止暗示尚未成立的爱情，禁止先写越界行为再补足理由。任何表达所体现的亲密程度超出已有关系，都须改写至当前阶段能够成立的范围。\n' +
+        '角色保持正常善意与独立生活，主动性用于参与事务和逐渐了解彼此。故事可以持续推进，关系不随篇幅或时间自动升级；已经积累的认识予以保留，尚未建立的亲近不得预支。本条目优先于追求甜度、提高情感浓度及制造暧昧的创作要求。',
+    },
+    {
+      id: 'sb_rule_score',
+      name: '计分与单轮上限',
+      enabled: true,
+      content:
+        '依据双方当前已经成立的情感状态确定基础分并累计；每轮仅在形成有效积累时最多+10分，允许一位小数，允许停滞或负分回退；1000分代表具备确立恋爱关系的条件，不自动产生爱情；已有恋爱关系正常承接。',
+    },
+    {
+      id: 'sb_rule_stages',
+      name: '情感阶段划分',
+      enabled: true,
+      content:
+        '阶段：<0负向关系｜0~99初识｜100~249熟悉｜250~449好感｜450~649暧昧｜650~850动情｜>850爱意渐深。',
+    },
+  ];
+}
+
+export function createDefaultSlimRuleEntries() {
+  return [
+    {
+      id: 'sb_rule_pace_slim',
+      name: '慢热原则（精简）',
+      enabled: true,
+      content:
+        '严格按当前关系尺度推进心理与言行（旁白同受约束），禁止相识即暧昧、禁止预支未成立的亲密、禁止单次互动跳级；保持角色独立生活与判断，本规则优先于甜度与暧昧要求。',
+    },
+    {
+      id: 'sb_rule_score_slim',
+      name: '计分与阶段（精简）',
+      enabled: true,
+      content:
+        '计分：按既定关系定基础分；每轮仅有效积累时最多+10，允许1位小数、停滞或扣至负分；1000分仅代表具备确立恋爱关系条件，不自动成恋人；既有恋人正常承接。\n阶段：<0负向关系｜0~99初识｜100~249熟悉｜250~449好感｜450~649暧昧｜650~850动情｜>850爱意渐深。',
+    },
+  ];
+}
+
+export function stripOuterSlowBurnWrapper(text) {
+  return String(text ?? '')
+    .trim()
+    .replace(/^<情感慢热>\s*/i, '')
+    .replace(/\s*<\/情感慢热>$/i, '')
+    .trim();
+}
+
+export function normalizeRuleEntries(entries) {
+  if (!Array.isArray(entries)) return createDefaultFullRuleEntries();
+  const out = [];
+  const usedIds = new Set();
+  for (let i = 0; i < entries.length; i++) {
+    const item = entries[i];
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || '').trim().slice(0, 60) || `规则条目 ${i + 1}`;
+    const content = typeof item.content === 'string' ? item.content : '';
+    let id = typeof item.id === 'string' && item.id.trim()
+      ? item.id.trim()
+      : `sb_rule_${i}_${Math.random().toString(36).slice(2, 7)}`;
+    while (usedIds.has(id)) {
+      id = `${id}_${i}`;
+    }
+    usedIds.add(id);
+    const enabled = !(item.enabled === false || item.enabled === 'false' || item.enabled === 0);
+    out.push({
+      id,
+      name,
+      enabled,
+      content,
+    });
+  }
+  return out;
+}
+
+export function compareSemver(a, b) {
+  const pa = String(a || '0').replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+  const pb = String(b || '0').replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
 
 export function round1(value) {
   const n = Number(value);
@@ -55,10 +149,6 @@ export function cleanName(raw) {
     .slice(0, 40);
 }
 
-/**
- * Normalize a character name for matching existing entries (strips trailing parenthetical role tags
- * like "林晚（学姐）" -> "林晚" to block renaming bypasses of the +10 cap).
- */
 export function normalizeNameKey(raw) {
   const base = cleanName(raw)
     .replace(/\s*[（(\[【][^）)\]】]{1,16}[）)\]】]\s*$/g, '')
@@ -96,9 +186,6 @@ export function formatDelta(delta) {
   return n > 0 ? `+${n}` : String(n);
 }
 
-/**
- * Parse all <sb>...</sb> blocks (plus gracefully handle an unclosed trailing <sb> if output truncated).
- */
 export function parseSlowBurnBlock(text) {
   if (typeof text !== 'string' || !text) {
     return { found: false, entries: [] };
@@ -112,7 +199,6 @@ export function parseSlowBurnBlock(text) {
     lastEnd = SB_TAG_REGEX.lastIndex;
   }
 
-  // Handle truncated trailing <sb> without closing </sb>
   const tail = text.slice(lastEnd);
   const unclosed = tail.match(/<sb(?:\s[^>]*)?>([\s\S]*)$/i);
   if (unclosed) {
@@ -177,14 +263,10 @@ export function stripSlowBurnTags(text) {
   return text.replace(SB_STRIP_REGEX, '\n').replace(/\n{3,}/g, '\n\n').trimEnd();
 }
 
-/**
- * Multi-hop cycle-safe alias resolution + parenthetical suffix normalization against existing characters.
- */
 export function resolveCharacterName(rawName, existingChars = {}, aliases = {}) {
   let current = cleanName(rawName);
   if (!current) return '';
 
-  // Follow alias chain up to 8 hops (cycle-safe)
   const visited = new Set();
   while (aliases && aliases[current] && !visited.has(current) && visited.size < 8) {
     visited.add(current);
@@ -202,7 +284,6 @@ export function resolveCharacterName(rawName, existingChars = {}, aliases = {}) 
     }
   }
 
-  // Also check normalized alias keys (only when no direct alias chain already ran)
   if (aliases && visited.size === 0) {
     for (const [aliasFrom, aliasTo] of Object.entries(aliases)) {
       if (normalizeNameKey(aliasFrom) === targetKey) {
@@ -236,23 +317,12 @@ function resolveStage(rawStage, score, prevStage) {
   const expected = stageFromScore(score);
   const candidate = String(rawStage || '').trim().slice(0, 30);
   if (!candidate) return expected;
-  // If AI wrote one of the 7 standard tier names that conflicts with actual score, auto-correct!
   if (STANDARD_STAGES.has(candidate) && candidate !== expected) {
     return expected;
   }
-  // Preserve custom relationship labels (e.g. "已有恋人" / "爱意渐深（未确立）")
   return candidate || prevStage || expected;
 }
 
-/**
- * Apply parsed updates from one turn onto previous snapshot.
- * Guarantees:
- * - Previously tracked characters are NEVER dropped when off-screen.
- * - Untouched characters get delta=0, reason='无'.
- * - Existing characters' total positive gain per turn is hard-clamped to <= +10.0
- *   (even if AI repeats the same character twice or appends "（学姐）").
- * - Standard stage labels conflicting with score are auto-corrected.
- */
 export function applyTurnUpdates(prevChars, parsedEntries, floorNo, aliases = {}) {
   const basePrev = cloneChars(prevChars);
   const next = cloneChars(prevChars);
@@ -281,7 +351,6 @@ export function applyTurnUpdates(prevChars, parsedEntries, floorNo, aliases = {}
       }
       finalDelta = diff;
     } else if (runningPrev && updatedNames.has(canonicalName)) {
-      // Duplicate line for a brand-new character in the same turn: clamp relative to first line
       const firstScore = clampScore(runningPrev.score);
       let diff = round1(finalScore - firstScore);
       if (diff > MAX_POSITIVE_DELTA) {
@@ -317,9 +386,6 @@ export function applyTurnUpdates(prevChars, parsedEntries, floorNo, aliases = {}
   };
 }
 
-/**
- * Retrieve the active snapshot for a specific message (strictly isolated per swipe_id).
- */
 export function getMessageSnapshot(msg) {
   const sb = msg?.extra?.slowburn;
   if (!sb || typeof sb !== 'object') return null;
@@ -335,9 +401,6 @@ export function getMessageSnapshot(msg) {
   return null;
 }
 
-/**
- * Find the latest valid SlowBurn snapshot strictly before `beforeIndex` in `chat`.
- */
 export function getLatestSnapshotBefore(chat, beforeIndex) {
   if (!Array.isArray(chat) || chat.length === 0) return null;
   const start = Math.min(chat.length - 1, beforeIndex - 1);
@@ -350,10 +413,6 @@ export function getLatestSnapshotBefore(chat, beforeIndex) {
   return null;
 }
 
-/**
- * Cascade recomputation of subsequent floors after an earlier floor is edited or manually adjusted.
- * Replays stored `rawEntries` onto the updated baseline so later floors never drift out of sync.
- */
 export function recomputeFollowingSnapshots(chat, afterIndex, aliases = {}) {
   if (!Array.isArray(chat)) return [];
   const touchedIndices = [];
@@ -369,7 +428,6 @@ export function recomputeFollowingSnapshots(chat, afterIndex, aliases = {}) {
     const swipeId = Number.isFinite(Number(msg.swipe_id)) ? Number(msg.swipe_id) : 0;
     const entries = Array.isArray(snap.rawEntries) ? snap.rawEntries : [];
 
-    // Re-apply stored entries using relative delta for existing chars so an earlier edit shifts subsequent floors accurately
     const adjustedEntries = entries.map((e) => {
       const canonical = resolveCharacterName(e.name, runningChars, aliases);
       const base = runningChars[canonical];
@@ -417,55 +475,16 @@ export function mergeCharacterInChars(chars, fromName, toName) {
   return next;
 }
 
-export function convertFromMvuStatData(statData, floorNo = 0) {
-  const archive = statData?.情感档案;
-  if (!archive || typeof archive !== 'object') return null;
-  const unwrap = (v) => (Array.isArray(v) ? v[0] : v);
-  const chars = {};
-  for (const [rawName, info] of Object.entries(archive)) {
-    if (rawName === '$meta' || !info || typeof info !== 'object') continue;
-    const name = cleanName(rawName);
-    if (!name) continue;
-    const score = clampScore(unwrap(info.累计进度) ?? 0);
-    chars[name] = {
-      score,
-      delta: round1(unwrap(info.本轮变化) ?? 0),
-      stage: resolveStage(unwrap(info.当前关系), score),
-      reason: String(unwrap(info.变化依据) || '无'),
-      monologue: String(unwrap(info.内心独白) || ''),
-      summary: String(unwrap(info.概述) || ''),
-      lastFloor: floorNo,
-    };
-  }
-  return Object.keys(chars).length > 0 ? chars : null;
-}
-
-export const FULL_SLOWBURN_RULE = `<情感慢热>
-参考 Social Penetration Theory 与 Interpersonal Process Model of Intimacy，严格约束关系推进。人物的心理与行为只能建立在当前关系基础上，普通往来须获得充分而持久的展开，禁止将相识默认写成恋爱的开端。
-关系升级须由此前正文持续呈现的共同经历与双向回应支撑，并体现对彼此认识的实质深化。本轮临时生成的感受不能充当升级依据，单次互动不能替代长期积累。前置条件不足时，维持现有关系，不提前调用下一阶段的相处方式。
-情绪投入与实际行为遵循同一关系尺度，旁白同样受此约束。禁止通过动机解释替超前亲昵辩护，禁止暗示尚未成立的爱情，禁止先写越界行为再补足理由。任何表达所体现的亲密程度超出已有关系，都须改写至当前阶段能够成立的范围。
-角色保持正常善意与独立生活，主动性用于参与事务和逐渐了解彼此。故事可以持续推进，关系不随篇幅或时间自动升级；已经积累的认识予以保留，尚未建立的亲近不得预支。本条目优先于追求甜度、提高情感浓度及制造暧昧的创作要求。
-
-依据双方当前已经成立的情感状态确定基础分并累计；每轮仅在形成有效积累时最多+10分，允许一位小数，允许停滞或负分回退；1000分代表具备确立恋爱关系的条件，不自动产生爱情；已有恋爱关系正常承接。
-阶段：<0负向关系｜0~99初识｜100~249熟悉｜250~449好感｜450~649暧昧｜650~850动情｜>850爱意渐深。
-</情感慢热>`;
-
-export const SLIM_SLOWBURN_RULE = `<情感慢热>
-严格按当前关系尺度推进心理与言行（旁白同受约束），禁止相识即暧昧、禁止预支未成立的亲密、禁止单次互动跳级；保持角色独立生活与判断，本规则优先于甜度与暧昧要求。
-计分：按既定关系定基础分；每轮仅有效积累时最多+10，允许1位小数、停滞或扣至负分；1000分仅代表具备确立恋爱关系条件，不自动成恋人；既有恋人正常承接。
-阶段：<0负向关系｜0~99初识｜100~249熟悉｜250~449好感｜450~649暧昧｜650~850动情｜>850爱意渐深。
-</情感慢热>`;
-
 export function buildPromptPayload(chars, options = {}) {
-  const promptMode = options.promptMode === 'slim'
-    ? 'slim'
-    : (options.promptMode === 'custom' ? 'custom' : 'full');
   const outputMode = options.outputMode === 'compact' ? 'compact' : 'detailed';
-  const customText = typeof options.customRule === 'string' ? options.customRule.trim() : '';
+  const entries = normalizeRuleEntries(options.ruleEntries);
+  const enabledBlocks = entries
+    .filter((e) => e.enabled && e.content.trim())
+    .map((e) => e.content.trim());
 
-  const ruleText = promptMode === 'custom' && customText
-    ? customText
-    : (promptMode === 'slim' ? SLIM_SLOWBURN_RULE : FULL_SLOWBURN_RULE);
+  const ruleText = enabledBlocks.length > 0
+    ? `<情感慢热>\n${enabledBlocks.join('\n\n')}\n</情感慢热>`
+    : '';
 
   const names = Object.keys(chars || {});
   let stateBlock;
@@ -491,5 +510,5 @@ export function buildPromptPayload(chars, options = {}) {
 角色名 | 新累计分 | 本轮变化 | 当前关系 | 变化依据(无变化写无) | 第一人称此刻心声 | 一句话本轮概述
 </sb>`;
 
-  return `${ruleText}\n\n${stateBlock}\n\n${formatBlock}`;
+  return [ruleText, stateBlock, formatBlock].filter(Boolean).join('\n\n');
 }
