@@ -3,7 +3,7 @@
  * Receives `core` from index.js bootstrapper so cache-busted hot reloads replace both core and UI cleanly.
  */
 
-export const APP_VERSION = '1.1.4';
+export const APP_VERSION = '1.1.5';
 
 const EXT_KEY = 'slowburn_affection';
 const REPO_SLUG = 'catmi1/st-slowburn-affection';
@@ -19,6 +19,7 @@ const MAX_INIT_RETRIES = 30;
 
 export function mount(host) {
   const {
+    SB_CLOSED_HIDE_REGEX,
     SB_STREAM_HIDE_REGEX,
     applyTurnUpdates,
     buildPromptPayload,
@@ -54,6 +55,7 @@ export function mount(host) {
   let initRetries = 0;
   let initTimer = null;
   let bootCheckTimer = null;
+  let regexRetryTimer = null;
   let disposed = false;
   let latestRemoteVersion = null;
   const boundEvents = [];
@@ -186,21 +188,30 @@ export function mount(host) {
     }, 450);
   }
 
-  function syncStreamingHideRegex() {
+  function syncStreamingHideRegex(allowRetry = false) {
     const ctx = getCtx();
     const s = getSettings();
     if (!ctx?.extensionSettings) return;
     const list = ctx.extensionSettings.regex;
-    if (!Array.isArray(list)) return;
+    if (!Array.isArray(list)) {
+      if (allowRetry && !regexRetryTimer && !disposed) {
+        regexRetryTimer = setTimeout(() => {
+          regexRetryTimer = null;
+          if (!disposed) syncStreamingHideRegex(false);
+        }, 1500);
+      }
+      return;
+    }
 
-    const shouldHave = Boolean(isEnabledForCurrentCard() && s.autoHideStreaming);
+    const enabled = isEnabledForCurrentCard();
     const idx = list.findIndex((r) => r && r.id === STREAM_REGEX_ID);
 
-    if (shouldHave) {
+    if (enabled) {
+      const targetRegex = s.autoHideStreaming ? SB_STREAM_HIDE_REGEX : SB_CLOSED_HIDE_REGEX;
       const entry = {
         id: STREAM_REGEX_ID,
         scriptName: '[情感慢热插件]流式隐藏标签',
-        findRegex: SB_STREAM_HIDE_REGEX,
+        findRegex: targetRegex,
         replaceString: '',
         trimStrings: [],
         placement: [2],
@@ -503,6 +514,104 @@ export function mount(host) {
     return mountEl;
   }
 
+  const PIXEL_TRACK_LIST_RE = /^(?:\d+(?:\.\d+)?px\s*)+$/i;
+
+  function getEffectiveLayoutContainer(el) {
+    let cur = el;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      try {
+        const cs = window.getComputedStyle(cur);
+        if (cs && cs.display && cs.display !== 'contents') {
+          return { el: cur, cs };
+        }
+      } catch (_) {
+        return { el: cur, cs: null };
+      }
+      cur = cur.parentElement;
+    }
+    return { el, cs: null };
+  }
+
+  function mountStatusBarNode(hostEl, mesEl, node, existing) {
+    // Remove previous mount before measuring so grid track counts exclude our own old row.
+    if (existing && existing !== node) {
+      existing.remove();
+    } else if (node.parentNode) {
+      node.remove();
+    }
+
+    node.style.removeProperty('grid-row');
+    node.style.removeProperty('grid-column');
+    node.style.removeProperty('flex');
+
+    const layout = getEffectiveLayoutContainer(hostEl);
+    const disp = layout.cs?.display || '';
+    const isGrid = disp === 'grid' || disp === 'inline-grid';
+    const isFlex = disp === 'flex' || disp === 'inline-flex';
+
+    if (isGrid && layout.cs) {
+      const rowsStr = (layout.cs.gridTemplateRows || '').trim();
+      if (PIXEL_TRACK_LIST_RE.test(rowsStr)) {
+        const rowCount = rowsStr.split(/\s+/).length;
+        if (rowCount >= 1) {
+          node.style.setProperty('grid-row', `${rowCount + 1} / auto`, 'important');
+        }
+      }
+    } else if (isFlex && layout.cs) {
+      const dir = layout.cs.flexDirection || '';
+      if (dir.startsWith('row') && layout.cs.flexWrap !== 'nowrap') {
+        node.style.setProperty('flex', '0 0 100%', 'important');
+      } else if (dir.startsWith('column')) {
+        node.style.setProperty('flex', '0 0 auto', 'important');
+      }
+    }
+
+    // Always append to the end of .mes_block so we never displace mesText.nextElementSibling
+    // used by third-party summary / theater / renderer extensions.
+    hostEl.appendChild(node);
+
+    // Post-mount guard for CSS Grid themes:
+    // 1. If explicit grid-row landed above or overlapping .mes_text, release grid-row back to auto + order:9999.
+    // 2. If width is still trapped in a narrow column (< 60% of .mes_text), try spanning all resolved columns.
+    if (isGrid) {
+      try {
+        const mesText = mesEl.querySelector('.mes_text');
+        const textRect = mesText?.getBoundingClientRect?.();
+        let nodeRect = node.getBoundingClientRect();
+        if (textRect && textRect.height > 0 && nodeRect.height > 0 && nodeRect.top < textRect.bottom - 2) {
+          node.style.removeProperty('grid-row');
+          nodeRect = node.getBoundingClientRect();
+        }
+        if (textRect && textRect.width > 120 && nodeRect.width > 0 && nodeRect.width < textRect.width * 0.6) {
+          const colsStr = (window.getComputedStyle(layout.el).gridTemplateColumns || '').trim();
+          if (PIXEL_TRACK_LIST_RE.test(colsStr)) {
+            const colCount = colsStr.split(/\s+/).length;
+            if (colCount > 1) {
+              node.style.setProperty('grid-column', `1 / span ${colCount}`, 'important');
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    node.dataset.sbLayoutMode = disp;
+  }
+
+  function needsLayoutRepair(hostEl, existing) {
+    const layout = getEffectiveLayoutContainer(hostEl);
+    const disp = layout.cs?.display || '';
+    if (existing.dataset.sbLayoutMode === disp) return false;
+    if ((disp === 'grid' || disp === 'inline-grid') && !existing.style.gridRow) {
+      const rowsStr = (layout.cs?.gridTemplateRows || '').trim();
+      if (PIXEL_TRACK_LIST_RE.test(rowsStr)) return true;
+    }
+    if ((disp === 'flex' || disp === 'inline-flex') && !existing.style.flex) {
+      const dir = layout.cs?.flexDirection || '';
+      if (dir.startsWith('row') && layout.cs?.flexWrap !== 'nowrap') return true;
+    }
+    return false;
+  }
+
   function renderMessageStatusBar(msgIndex, preserveOpen = false, force = false) {
     const ctx = getCtx();
     const chat = ctx?.chat;
@@ -530,27 +639,24 @@ export function mount(host) {
       return;
     }
 
+    const hostEl = mesEl.querySelector('.mes_block') || mesEl;
     const swipeId = Number.isFinite(Number(msg.swipe_id)) ? Number(msg.swipe_id) : 0;
     const sig = snapshotSignature(msgIndex, swipeId, snapshot, isOnlyChangedFilter());
     if (!force && existing && existing.dataset.sbSig === sig) {
+      if (needsLayoutRepair(hostEl, existing)) {
+        mountStatusBarNode(hostEl, mesEl, existing, existing);
+      }
       return;
     }
 
     const wasOpen = preserveOpen || Boolean(existing?.querySelector('details.sb-fold')?.open);
-    const hostEl = mesEl.querySelector('.mes_block') || mesEl;
     const node = buildStatusBarElement(msgIndex, snapshot, sig);
     if (wasOpen) {
       const det = node.querySelector('details.sb-fold');
       if (det) det.open = true;
     }
 
-    if (existing) {
-      existing.replaceWith(node);
-    } else {
-      // Always append to the end of .mes_block so we never displace mesText.nextElementSibling
-      // used by third-party summary / theater / renderer extensions.
-      hostEl.appendChild(node);
-    }
+    mountStatusBarNode(hostEl, mesEl, node, existing);
   }
 
   function renderAllVisibleStatusBars(force = false) {
@@ -1382,7 +1488,7 @@ export function mount(host) {
     }
 
     getSettings();
-    syncStreamingHideRegex();
+    syncStreamingHideRegex(true);
     mountSettingsPanel();
     attachChatObserver();
     refreshPrompt();
@@ -1483,6 +1589,7 @@ export function mount(host) {
     if (observeTimer) clearTimeout(observeTimer);
     if (scrollTimer) clearTimeout(scrollTimer);
     if (bootCheckTimer) clearTimeout(bootCheckTimer);
+    if (regexRetryTimer) clearTimeout(regexRetryTimer);
     if (domObserver) domObserver.disconnect();
     const chatEl = document.getElementById('chat');
     if (chatEl) chatEl.removeEventListener('scroll', scheduleVisibleRender);

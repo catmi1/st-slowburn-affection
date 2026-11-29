@@ -9,6 +9,7 @@ export const MAX_POSITIVE_DELTA = 10;
 export const SB_TAG_REGEX = /<sb(?:\s[^>]*)?>((?:(?!<sb(?:\s[^>]*)?>)[\s\S])*?)<\/sb>/gi;
 export const SB_CLOSED_STRIP_REGEX = /\n*<sb(?:\s[^>]*)?>(?:(?!<sb(?:\s[^>]*)?>)[\s\S])*?<\/sb>\n*/gi;
 export const SB_TAIL_UNCLOSED_STRIP_REGEX = /\n+<sb(?:\s[^>]*)?>(?:(?!<sb(?:\s[^>]*)?>)[\s\S])*$/i;
+export const SB_CLOSED_HIDE_REGEX = '/<sb(?:\\s[^>]*)?>(?:(?!<sb(?:\\s[^>]*)?>)[\\s\\S])*?<\\/sb>/gi';
 export const SB_STREAM_HIDE_REGEX = '/(?:<sb(?:\\s[^>]*)?>(?:(?!<sb(?:\\s[^>]*)?>)[\\s\\S])*?<\\/sb>|\\n<sb(?:\\s[^>]*)?>(?:(?!<sb(?:\\s[^>]*)?>)(?![\\s\\S]*<\\/sb>)[\\s\\S])*$)/gi';
 
 const STANDARD_STAGES = new Set([
@@ -244,17 +245,22 @@ export function parseSlowBurnBlock(text) {
 export function stripSlowBurnTags(text) {
   if (typeof text !== 'string' || !text) return text;
 
+  // Check whether an unclosed trailing <sb> exists AFTER the last </sb> in the original text,
+  // so stripping a closed block never causes an earlier stray <sb> to swallow middle story text.
+  const lastCloseIdx = text.toLowerCase().lastIndexOf('</sb>');
+  const tailAfterLastClose = lastCloseIdx >= 0 ? text.slice(lastCloseIdx + 5) : text;
+  const hasTrailingUnclosed = SB_TAIL_UNCLOSED_STRIP_REGEX.test(tailAfterLastClose);
+
   let result = text;
-  let hadClosed = false;
   SB_CLOSED_STRIP_REGEX.lastIndex = 0;
   if (SB_CLOSED_STRIP_REGEX.test(result)) {
-    hadClosed = true;
     SB_CLOSED_STRIP_REGEX.lastIndex = 0;
     result = result.replace(SB_CLOSED_STRIP_REGEX, '\n');
   }
 
-  // Only strip an unclosed trailing <sb> when no closed block existed and real story content remains before it
-  if (!hadClosed && SB_TAIL_UNCLOSED_STRIP_REGEX.test(result)) {
+  // Strip an unclosed trailing <sb> only when it genuinely appeared after the last </sb>
+  // and real story content remains before it.
+  if (hasTrailingUnclosed && SB_TAIL_UNCLOSED_STRIP_REGEX.test(result)) {
     const candidate = result.replace(SB_TAIL_UNCLOSED_STRIP_REGEX, '');
     if (candidate.trim().length > 0) {
       result = candidate;

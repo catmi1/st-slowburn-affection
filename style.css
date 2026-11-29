@@ -1,8 +1,23 @@
 /* SlowBurn Affection Tracker - Minimalist transparent status bar + settings drawer */
 
+#chat .mes .sb-status-mount,
 .sb-status-mount {
-  margin-top: 0.75em;
-  width: 100%;
+  display: block !important;
+  position: static !important;
+  float: none !important;
+  clear: both !important;
+  box-sizing: border-box !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  margin: 0.75em 0 0 !important;
+  padding: 0 !important;
+  grid-column: 1 / -1 !important;
+  justify-self: stretch !important;
+  align-self: stretch !important;
+  order: 9999 !important;
+  flex-shrink: 0 !important;
+  writing-mode: horizontal-tb !important;
   background: transparent;
   color: inherit;
   font-family: inherit;
@@ -12,29 +27,46 @@
   text-indent: 0;
 }
 
+#chat .mes .sb-status-mount .sb-fold,
 .sb-fold {
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
+  display: block !important;
+  position: static !important;
+  box-sizing: border-box !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
   color: inherit;
   font-family: inherit;
   font-size: inherit;
   line-height: 1;
   text-indent: 0;
+  writing-mode: horizontal-tb !important;
 }
 
+#chat .mes .sb-status-mount .sb-fold > summary,
 .sb-fold > summary {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.65em;
-  list-style: none;
-  cursor: pointer;
-  margin: 0;
-  padding: 0.25em 0;
-  border: 0;
-  background: transparent;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-wrap: nowrap !important;
+  gap: 0.65em !important;
+  box-sizing: border-box !important;
+  width: 100% !important;
+  white-space: nowrap !important;
+  overflow: hidden;
+  list-style: none !important;
+  cursor: pointer !important;
+  margin: 0 !important;
+  padding: 0.25em 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
   color: inherit;
   font-family: inherit;
   font-size: 0.88em;
@@ -42,7 +74,16 @@
   letter-spacing: 0.12em;
   line-height: 1;
   text-indent: 0;
+  writing-mode: horizontal-tb !important;
   user-select: none;
+}
+
+#chat .mes .sb-status-mount .sb-fold > summary::before,
+#chat .mes .sb-status-mount .sb-fold > summary::after,
+.sb-fold > summary::before,
+.sb-fold > summary::after {
+  content: none !important;
+  display: none !important;
 }
 
 .sb-fold > summary::-webkit-details-marker {

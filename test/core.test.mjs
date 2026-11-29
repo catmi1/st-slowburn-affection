@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {
+  SB_CLOSED_HIDE_REGEX,
   SB_STREAM_HIDE_REGEX,
   applyTurnUpdates,
   buildPromptPayload,
@@ -69,6 +70,12 @@ assert.equal('正文\n<sb>未闭合流式'.replace(streamRe, ''), '正文');
 assert.equal('<sb>开头未闭合正文'.replace(streamRe, ''), '<sb>开头未闭合正文');
 assert.equal('正文\n<sb>A|10\n中间正文\n<sb>B|20</sb>'.replace(streamRe, ''), '正文\n<sb>A|10\n中间正文\n');
 assert.ok(stripSlowBurnTags('正文\n<sb>A|10\n中间正文\n<sb>B|20</sb>').includes('中间正文'));
+assert.equal(stripSlowBurnTags('正文\n<sb>A|10</sb>\n后续\n<sb>未闭合尾巴'), '正文\n后续');
+
+const cm = SB_CLOSED_HIDE_REGEX.match(/^\/([\s\S]*)\/([a-z]*)$/);
+const closedRe = new RegExp(cm[1], cm[2]);
+assert.equal('正文\n<sb>A|10</sb>\n尾'.replace(closedRe, ''), '正文\n\n尾');
+assert.equal('正文\n<sb>流式未闭合'.replace(closedRe, ''), '正文\n<sb>流式未闭合');
 
 // 4. Hard guardrail: +10 cap, renaming bypass blocked, stage auto-correction, off-screen preserved
 const turn1 = applyTurnUpdates({}, parsed.entries, 1);
