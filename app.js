@@ -3,7 +3,7 @@
  * Receives `core` from index.js bootstrapper so cache-busted hot reloads replace both core and UI cleanly.
  */
 
-export const APP_VERSION = '1.1.1';
+export const APP_VERSION = '1.1.2';
 
 const EXT_KEY = 'slowburn_affection';
 const REPO_SLUG = 'catmi1/st-slowburn-affection';
@@ -820,7 +820,7 @@ export function mount(host) {
     for (const p of presets) {
       const opt = document.createElement('option');
       opt.value = p.id;
-      opt.textContent = `${p.name}（约${p.content.trim().length}字）`;
+      opt.textContent = p.name;
       if (p.id === active.id) opt.selected = true;
       sel.appendChild(opt);
     }
