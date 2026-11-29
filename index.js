@@ -17,6 +17,12 @@ import {
 } from './core.js';
 
 const EXT_KEY = 'slowburn_affection';
+const EXT_VERSION = '1.0.2';
+const REPO_SLUG = 'catmi1/st-slowburn-affection';
+const UPDATE_MANIFEST_URLS = [
+  `https://raw.githubusercontent.com/${REPO_SLUG}/main/manifest.json`,
+  `https://testingcf.jsdelivr.net/gh/${REPO_SLUG}@main/manifest.json`,
+];
 const PROMPT_KEY = 'slowburn_affection_prompt';
 const STREAM_REGEX_ID = 'slowburn-affection-stream-hide';
 const FILTER_STORAGE_KEY = 'slowburn_affection_only_changed';
@@ -732,6 +738,73 @@ function renderSettingsCharsList(force = false) {
   }
 }
 
+function compareSemver(a, b) {
+  const pa = String(a || '0').replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+  const pb = String(b || '0').replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+function getLocalVersion() {
+  try {
+    const ctx = getCtx();
+    const m = ctx?.getExtensionManifest?.('st-slowburn-affection');
+    if (m?.version) return String(m.version);
+  } catch (_) {}
+  return EXT_VERSION;
+}
+
+async function checkExtensionUpdate() {
+  const statusEl = document.getElementById('sb_update_status');
+  const btn = document.getElementById('sb_btn_check_update');
+  const localVer = getLocalVersion();
+  if (btn) btn.disabled = true;
+  if (statusEl) statusEl.textContent = '正在检查更新...';
+
+  let remoteManifest = null;
+  let lastErr = '';
+  for (const baseUrl of UPDATE_MANIFEST_URLS) {
+    try {
+      const resp = await fetch(`${baseUrl}?t=${Date.now()}`, { cache: 'no-store' });
+      if (!resp.ok) {
+        lastErr = `HTTP ${resp.status}`;
+        continue;
+      }
+      const data = await resp.json();
+      if (data && data.version) {
+        remoteManifest = data;
+        break;
+      }
+    } catch (err) {
+      lastErr = err?.message || 'network error';
+    }
+  }
+
+  if (btn) btn.disabled = false;
+
+  if (!remoteManifest) {
+    const msg = `检查更新失败（${lastErr || '网络异常'}），请确认网络可访问 GitHub`;
+    if (statusEl) statusEl.textContent = msg;
+    window.toastr?.warning?.(msg);
+    return;
+  }
+
+  const remoteVer = String(remoteManifest.version).trim();
+  if (compareSemver(remoteVer, localVer) > 0) {
+    const msg = `发现新版本 v${remoteVer}（当前 v${localVer}），请到「管理扩展」点击更新并刷新`;
+    if (statusEl) statusEl.textContent = msg;
+    window.toastr?.info?.(msg, 'SlowBurn 有新版本');
+  } else {
+    const msg = `已是最新版本（v${localVer}）`;
+    if (statusEl) statusEl.textContent = msg;
+    window.toastr?.success?.(msg);
+  }
+}
+
 function mountSettingsPanel() {
   if (document.getElementById('sb_settings_drawer')) return;
   const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
@@ -748,6 +821,11 @@ function mountSettingsPanel() {
     </div>
     <div class="inline-drawer-content">
       <div class="sb-settings-box">
+        <div class="sb-row">
+          <span class="sb-note">当前版本：v${escapeHtml(getLocalVersion())}</span>
+          <button type="button" class="sb-mini-btn" id="sb_btn_check_update">检查更新</button>
+        </div>
+        <div id="sb_update_status" class="sb-note"></div>
         <div class="sb-row">
           <label><input type="checkbox" id="sb_global_enabled" ${s.globalEnabled ? 'checked' : ''}> 插件总开关</label>
           <label><input type="checkbox" id="sb_auto_hide_stream" ${s.autoHideStreaming ? 'checked' : ''}> 流式防闪现</label>
@@ -790,6 +868,10 @@ function mountSettingsPanel() {
   // Refresh character list whenever the user opens the drawer
   wrapper.querySelector('.inline-drawer-toggle')?.addEventListener('click', () => {
     setTimeout(() => renderSettingsCharsList(true), 50);
+  });
+
+  document.getElementById('sb_btn_check_update')?.addEventListener('click', () => {
+    checkExtensionUpdate();
   });
 
   document.getElementById('sb_global_enabled')?.addEventListener('change', (e) => {
