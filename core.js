@@ -440,7 +440,7 @@ export function convertFromMvuStatData(statData, floorNo = 0) {
   return Object.keys(chars).length > 0 ? chars : null;
 }
 
-const FULL_SLOWBURN_RULE = `<情感慢热>
+export const FULL_SLOWBURN_RULE = `<情感慢热>
 参考 Social Penetration Theory 与 Interpersonal Process Model of Intimacy，严格约束关系推进。人物的心理与行为只能建立在当前关系基础上，普通往来须获得充分而持久的展开，禁止将相识默认写成恋爱的开端。
 关系升级须由此前正文持续呈现的共同经历与双向回应支撑，并体现对彼此认识的实质深化。本轮临时生成的感受不能充当升级依据，单次互动不能替代长期积累。前置条件不足时，维持现有关系，不提前调用下一阶段的相处方式。
 情绪投入与实际行为遵循同一关系尺度，旁白同样受此约束。禁止通过动机解释替超前亲昵辩护，禁止暗示尚未成立的爱情，禁止先写越界行为再补足理由。任何表达所体现的亲密程度超出已有关系，都须改写至当前阶段能够成立的范围。
@@ -450,17 +450,22 @@ const FULL_SLOWBURN_RULE = `<情感慢热>
 阶段：<0负向关系｜0~99初识｜100~249熟悉｜250~449好感｜450~649暧昧｜650~850动情｜>850爱意渐深。
 </情感慢热>`;
 
-const SLIM_SLOWBURN_RULE = `<情感慢热>
+export const SLIM_SLOWBURN_RULE = `<情感慢热>
 严格按当前关系尺度推进心理与言行（旁白同受约束），禁止相识即暧昧、禁止预支未成立的亲密、禁止单次互动跳级；保持角色独立生活与判断，本规则优先于甜度与暧昧要求。
 计分：按既定关系定基础分；每轮仅有效积累时最多+10，允许1位小数、停滞或扣至负分；1000分仅代表具备确立恋爱关系条件，不自动成恋人；既有恋人正常承接。
 阶段：<0负向关系｜0~99初识｜100~249熟悉｜250~449好感｜450~649暧昧｜650~850动情｜>850爱意渐深。
 </情感慢热>`;
 
 export function buildPromptPayload(chars, options = {}) {
-  const promptMode = options.promptMode === 'slim' ? 'slim' : 'full';
+  const promptMode = options.promptMode === 'slim'
+    ? 'slim'
+    : (options.promptMode === 'custom' ? 'custom' : 'full');
   const outputMode = options.outputMode === 'compact' ? 'compact' : 'detailed';
+  const customText = typeof options.customRule === 'string' ? options.customRule.trim() : '';
 
-  const ruleText = promptMode === 'slim' ? SLIM_SLOWBURN_RULE : FULL_SLOWBURN_RULE;
+  const ruleText = promptMode === 'custom' && customText
+    ? customText
+    : (promptMode === 'slim' ? SLIM_SLOWBURN_RULE : FULL_SLOWBURN_RULE);
 
   const names = Object.keys(chars || {});
   let stateBlock;

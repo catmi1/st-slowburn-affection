@@ -125,9 +125,13 @@ assert.equal(migrated['林晚'].score, 320.4);
 
 const fullPrompt = buildPromptPayload(turn2.chars, { promptMode: 'full', outputMode: 'detailed' });
 const slimPrompt = buildPromptPayload(turn2.chars, { promptMode: 'slim', outputMode: 'compact' });
+const customPrompt = buildPromptPayload(turn2.chars, { promptMode: 'custom', customRule: '<自定义慢热>\n按我自己的节奏来\n</自定义慢热>' });
+const emptyCustomPrompt = buildPromptPayload(turn2.chars, { promptMode: 'custom', customRule: '   ' });
 assert.ok(fullPrompt.includes('林晚: 135.5/1000 | 熟悉'));
 assert.ok(!fullPrompt.includes('主动递伞'));
 assert.ok(slimPrompt.length < fullPrompt.length);
+assert.ok(customPrompt.includes('按我自己的节奏来'));
+assert.equal(emptyCustomPrompt, fullPrompt);
 
 console.log('ALL_REGRESSION_TESTS_PASSED', {
   fullPromptChars: fullPrompt.length,

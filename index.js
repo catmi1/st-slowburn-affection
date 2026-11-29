@@ -1,5 +1,7 @@
 import {
+  FULL_SLOWBURN_RULE,
   SB_STREAM_HIDE_REGEX,
+  SLIM_SLOWBURN_RULE,
   applyTurnUpdates,
   buildPromptPayload,
   clampScore,
@@ -17,7 +19,7 @@ import {
 } from './core.js';
 
 const EXT_KEY = 'slowburn_affection';
-const EXT_VERSION = '1.0.2';
+const EXT_VERSION = '1.0.3';
 const REPO_SLUG = 'catmi1/st-slowburn-affection';
 const UPDATE_MANIFEST_URLS = [
   `https://raw.githubusercontent.com/${REPO_SLUG}/main/manifest.json`,
@@ -30,7 +32,8 @@ const MAX_INIT_RETRIES = 30;
 
 const DEFAULT_SETTINGS = {
   globalEnabled: true,
-  promptMode: 'full',      // 'full' | 'slim'
+  promptMode: 'full',      // 'full' | 'slim' | 'custom'
+  customRule: '',
   outputMode: 'detailed',  // 'detailed' | 'compact'
   autoHideStreaming: true,
   disabledCards: {},       // { [cardKey]: true }
@@ -56,7 +59,10 @@ function getSettings() {
   }
   const s = ctx.extensionSettings[EXT_KEY];
   if (typeof s.globalEnabled !== 'boolean') s.globalEnabled = DEFAULT_SETTINGS.globalEnabled;
-  if (s.promptMode !== 'full' && s.promptMode !== 'slim') s.promptMode = DEFAULT_SETTINGS.promptMode;
+  if (s.promptMode !== 'full' && s.promptMode !== 'slim' && s.promptMode !== 'custom') {
+    s.promptMode = DEFAULT_SETTINGS.promptMode;
+  }
+  if (typeof s.customRule !== 'string') s.customRule = '';
   if (s.outputMode !== 'detailed' && s.outputMode !== 'compact') s.outputMode = DEFAULT_SETTINGS.outputMode;
   if (typeof s.autoHideStreaming !== 'boolean') s.autoHideStreaming = DEFAULT_SETTINGS.autoHideStreaming;
   if (!s.disabledCards || typeof s.disabledCards !== 'object') s.disabledCards = {};
@@ -198,6 +204,7 @@ function refreshPrompt() {
   const { chars } = getLatestStateForChat();
   const payload = buildPromptPayload(chars, {
     promptMode: s.promptMode,
+    customRule: s.customRule,
     outputMode: s.outputMode,
   });
   // position=1 (IN_CHAT), depth=1, scan=false, role=0 (SYSTEM)
@@ -797,7 +804,7 @@ async function checkExtensionUpdate() {
   if (compareSemver(remoteVer, localVer) > 0) {
     const msg = `发现新版本 v${remoteVer}（当前 v${localVer}），请到「管理扩展」点击更新并刷新`;
     if (statusEl) statusEl.textContent = msg;
-    window.toastr?.info?.(msg, 'SlowBurn 有新版本');
+    window.toastr?.info?.(msg, '✦ 情感慢热状态栏有新版本');
   } else {
     const msg = `已是最新版本（v${localVer}）`;
     if (statusEl) statusEl.textContent = msg;
@@ -816,7 +823,7 @@ function mountSettingsPanel() {
   wrapper.className = 'inline-drawer';
   wrapper.innerHTML = `
     <div class="inline-drawer-toggle inline-drawer-header">
-      <b>✦ 情感慢热好感状态栏 (SlowBurn)</b>
+      <b>✦ 情感慢热状态栏</b>
       <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
     </div>
     <div class="inline-drawer-content">
@@ -839,7 +846,17 @@ function mountSettingsPanel() {
           <select id="sb_prompt_mode" class="sb-select">
             <option value="full" ${s.promptMode === 'full' ? 'selected' : ''}>完整原版（约850字）</option>
             <option value="slim" ${s.promptMode === 'slim' ? 'selected' : ''}>精简省流（约420字）</option>
+            <option value="custom" ${s.promptMode === 'custom' ? 'selected' : ''}>自定义规则</option>
           </select>
+        </div>
+        <div id="sb_custom_rule_box" class="sb-inline-form" style="display:${s.promptMode === 'custom' ? 'flex' : 'none'};">
+          <div class="sb-form-title">自定义慢热规则（留空则自动回退默认原版）</div>
+          <textarea id="sb_custom_rule_input" class="sb-input" rows="6" placeholder="粘贴或修改你的慢热规则提示词...">${escapeHtml(s.customRule)}</textarea>
+          <div class="sb-actions-bar">
+            <button type="button" class="sb-mini-btn sb-btn-primary" id="sb_btn_save_rule">保存规则</button>
+            <button type="button" class="sb-mini-btn" id="sb_btn_fill_full">填入原版</button>
+            <button type="button" class="sb-mini-btn" id="sb_btn_fill_slim">填入精简版</button>
+          </div>
         </div>
         <div class="sb-row">
           <span>状态栏字段：</span>
@@ -913,9 +930,36 @@ function mountSettingsPanel() {
 
   document.getElementById('sb_prompt_mode')?.addEventListener('change', (e) => {
     const st = getSettings();
-    st.promptMode = e.target.value === 'slim' ? 'slim' : 'full';
+    const val = e.target.value;
+    st.promptMode = val === 'slim' ? 'slim' : (val === 'custom' ? 'custom' : 'full');
+    const box = document.getElementById('sb_custom_rule_box');
+    const ta = document.getElementById('sb_custom_rule_input');
+    if (box) box.style.display = st.promptMode === 'custom' ? 'flex' : 'none';
+    if (st.promptMode === 'custom' && ta && !ta.value.trim()) {
+      ta.value = FULL_SLOWBURN_RULE;
+    }
     saveSettings();
     refreshPrompt();
+  });
+
+  document.getElementById('sb_btn_save_rule')?.addEventListener('click', () => {
+    const ta = document.getElementById('sb_custom_rule_input');
+    if (!ta) return;
+    const st = getSettings();
+    st.customRule = ta.value.trim();
+    saveSettings();
+    refreshPrompt();
+    window.toastr?.success?.(st.customRule ? '自定义慢热规则已保存并生效' : '已清空自定义规则（回退默认原版）');
+  });
+
+  document.getElementById('sb_btn_fill_full')?.addEventListener('click', () => {
+    const ta = document.getElementById('sb_custom_rule_input');
+    if (ta) ta.value = FULL_SLOWBURN_RULE;
+  });
+
+  document.getElementById('sb_btn_fill_slim')?.addEventListener('click', () => {
+    const ta = document.getElementById('sb_custom_rule_input');
+    if (ta) ta.value = SLIM_SLOWBURN_RULE;
   });
 
   document.getElementById('sb_output_mode')?.addEventListener('change', (e) => {
