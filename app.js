@@ -3,7 +3,7 @@
  * Receives `core` from index.js bootstrapper so cache-busted hot reloads replace both core and UI cleanly.
  */
 
-export const APP_VERSION = '1.1.5';
+export const APP_VERSION = '1.1.6';
 
 const EXT_KEY = 'slowburn_affection';
 const REPO_SLUG = 'catmi1/st-slowburn-affection';
@@ -19,6 +19,7 @@ const MAX_INIT_RETRIES = 30;
 
 export function mount(host) {
   const {
+    MAX_STAGE_LENGTH,
     SB_CLOSED_HIDE_REGEX,
     SB_STREAM_HIDE_REGEX,
     applyTurnUpdates,
@@ -37,6 +38,7 @@ export function mount(host) {
     parseSlowBurnBlock,
     recomputeFollowingSnapshots,
     round1,
+    sliceText,
     stageFromScore,
     stripOuterSlowBurnWrapper,
     stripSlowBurnTags,
@@ -418,7 +420,7 @@ export function mount(host) {
 
     const summary = document.createElement('summary');
     const label = allNames.length > 0 ? `情感进度 · ${allNames.length}人` : '情感进度';
-    summary.innerHTML = `<span>✦</span><span>${escapeHtml(label)}</span><span class="sb-heart">❥</span>`;
+    summary.innerHTML = `<span class="sb-star">✦</span><span class="sb-summary-label">${escapeHtml(label)}</span><span class="sb-heart">❥</span>`;
     details.appendChild(summary);
 
     const body = document.createElement('div');
@@ -1064,7 +1066,7 @@ export function mount(host) {
             mutateLatestChars((c) => {
               if (!c[name]) return null;
               c[name].score = newScore;
-              c[name].stage = stage.trim() || stageFromScore(newScore);
+              c[name].stage = sliceText(stage.trim(), MAX_STAGE_LENGTH) || stageFromScore(newScore);
               c[name].reason = reason.trim() || '无';
               c[name].monologue = monologue.trim();
               c[name].summary = summary.trim();
@@ -1373,7 +1375,7 @@ export function mount(host) {
             c[clean] = {
               score: num,
               delta: 0,
-              stage: stage.trim() || stageFromScore(num),
+              stage: sliceText(stage.trim(), MAX_STAGE_LENGTH) || stageFromScore(num),
               reason: '手动建档',
               monologue: '',
               summary: '',

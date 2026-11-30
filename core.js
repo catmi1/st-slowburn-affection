@@ -6,6 +6,11 @@
 export const MAX_SCORE = 1000;
 export const MIN_SOFT_SCORE = -200;
 export const MAX_POSITIVE_DELTA = 10;
+export const MAX_NAME_LENGTH = 40;
+export const MAX_STAGE_LENGTH = 200;
+export const MAX_PROMPT_STAGE_LENGTH = 80;
+export const MAX_REASON_LENGTH = 200;
+export const MAX_TEXT_LENGTH = 240;
 export const SB_TAG_REGEX = /<sb(?:\s[^>]*)?>((?:(?!<sb(?:\s[^>]*)?>)[\s\S])*?)<\/sb>/gi;
 export const SB_CLOSED_STRIP_REGEX = /\n*<sb(?:\s[^>]*)?>(?:(?!<sb(?:\s[^>]*)?>)[\s\S])*?<\/sb>\n*/gi;
 export const SB_TAIL_UNCLOSED_STRIP_REGEX = /\n+<sb(?:\s[^>]*)?>(?:(?!<sb(?:\s[^>]*)?>)[\s\S])*$/i;
@@ -118,15 +123,23 @@ export function stageFromScore(score) {
   return '爱意渐深';
 }
 
+export function sliceText(raw, maxLength) {
+  const s = String(raw ?? '');
+  if (!Number.isFinite(maxLength) || maxLength <= 0) return '';
+  if (s.length <= maxLength) return s;
+  const chars = Array.from(s);
+  return chars.length <= maxLength ? s : chars.slice(0, maxLength).join('');
+}
+
 export function cleanName(raw) {
-  return String(raw ?? '')
+  const cleaned = String(raw ?? '')
     .trim()
     .replace(/^[\s\-•*·【\[「『"'`]+/, '')
-    .replace(/[\s【】\[\]「」『』"'`：:]+$/, '')
+    .replace(/[\s*【】\[\]「」『』"'`：:]+$/, '')
     .replace(/^角色[：:]\s*/, '')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 40);
+    .trim();
+  return sliceText(cleaned, MAX_NAME_LENGTH);
 }
 
 export function normalizeNameKey(raw) {
@@ -200,9 +213,9 @@ export function parseSlowBurnBlock(text) {
 
       let parts = line.split(/\s*[|｜]\s*/);
       if (parts.length === 1) {
-        const eqMatch = line.match(/^([^=＝：:]+?)\s*[=＝：:]\s*([+-]?\d+(?:\.\d+)?(?:\s*\/\s*1000)?)(?:\s*\(([^)]+)\))?$/);
+        const eqMatch = line.match(/^([^=＝：:]+?)\s*[=＝：:]\s*([+-]?\d+(?:\.\d+)?(?:\s*\/\s*1000)?)(?:\s*[（(](.*)[）)]|\s*[（(]([^）)]*))?$/);
         if (!eqMatch) continue;
-        parts = [eqMatch[1], eqMatch[2], '', eqMatch[3] || ''];
+        parts = [eqMatch[1], eqMatch[2], '', eqMatch[3] ?? eqMatch[4] ?? ''];
       }
 
       const name = cleanName(parts[0]);
@@ -212,13 +225,13 @@ export function parseSlowBurnBlock(text) {
       if (!Number.isFinite(score)) continue;
 
       const delta = parts.length >= 3 ? parseNumericToken(parts[2]) : NaN;
-      const stage = (parts[3] || '').trim().slice(0, 30);
-      const reason = (parts[4] || '').trim().slice(0, 200);
-      const monologue = (parts[5] || '').trim().replace(/^「([\s\S]*)」$/, '$1').slice(0, 240);
-      const summary = (parts.length > 7
+      const stage = sliceText((parts[3] || '').trim(), MAX_STAGE_LENGTH);
+      const reason = sliceText((parts[4] || '').trim(), MAX_REASON_LENGTH);
+      const monologue = sliceText((parts[5] || '').trim().replace(/^「([\s\S]*)」$/, '$1'), MAX_TEXT_LENGTH);
+      const summary = sliceText((parts.length > 7
         ? parts.slice(6).join('｜').trim()
         : (parts[6] || '').trim()
-      ).slice(0, 240);
+      ), MAX_TEXT_LENGTH);
 
       entries.push({
         name,
@@ -315,7 +328,7 @@ export function cloneChars(chars) {
     out[k] = {
       score: clampScore(v.score ?? 0),
       delta: round1(v.delta ?? 0),
-      stage: String(v.stage || stageFromScore(v.score ?? 0)).slice(0, 30),
+      stage: sliceText(v.stage || stageFromScore(v.score ?? 0), MAX_STAGE_LENGTH),
       reason: String(v.reason || '无'),
       monologue: String(v.monologue || ''),
       summary: String(v.summary || ''),
@@ -327,12 +340,14 @@ export function cloneChars(chars) {
 
 function resolveStage(rawStage, score, prevStage) {
   const expected = stageFromScore(score);
-  const candidate = String(rawStage || '').trim().slice(0, 30);
-  if (!candidate) return expected;
+  const candidate = sliceText(String(rawStage || '').trim(), MAX_STAGE_LENGTH);
+  if (!candidate) {
+    return prevStage && !STANDARD_STAGES.has(prevStage) ? prevStage : expected;
+  }
   if (STANDARD_STAGES.has(candidate) && candidate !== expected) {
     return expected;
   }
-  return candidate || prevStage || expected;
+  return candidate;
 }
 
 export function applyTurnUpdates(prevChars, parsedEntries, floorNo, aliases = {}) {
@@ -501,18 +516,18 @@ export function buildPromptPayload(chars, options = {}) {
     const lines = names.map((name) => {
       const c = chars[name];
       const safeName = cleanName(name);
-      const safeStage = String(c.stage || stageFromScore(c.score)).replace(/[\r\n]/g, ' ').slice(0, 30);
+      const safeStage = sliceText(String(c.stage || stageFromScore(c.score)).replace(/[\r\n]/g, ' '), MAX_PROMPT_STAGE_LENGTH);
       return `- ${safeName}: ${round1(c.score)}/1000 | ${safeStage}`;
     });
     stateBlock = `[已建档情感进度（换人/长对话严禁遗忘，必须承接此分数）]\n${lines.join('\n')}`;
   }
 
   const formatBlock = outputMode === 'compact'
-    ? `[状态输出规则] 正文不手写状态栏。回复最末尾附加 <sb> 块，仅列本轮有实质互动的有名人物（未出场勿写，系统自动保留），每行严格用 | 分隔：
+    ? `[状态输出规则] 正文不手写状态栏。回复最末尾附加 <sb> 块，仅列本轮有实质互动的有名人物（未出场勿写，系统自动保留），每行严格用 | 分隔（字段内勿含 |）：
 <sb>
 角色名 | 新累计分 | 本轮变化 | 当前关系
 </sb>`
-    : `[状态输出规则] 正文不手写状态栏。回复最末尾附加 <sb> 块，仅列本轮有实质互动的有名人物（未出场勿写，系统自动保留），每行严格用 | 分隔 7 项：
+    : `[状态输出规则] 正文不手写状态栏。回复最末尾附加 <sb> 块，仅列本轮有实质互动的有名人物（未出场勿写，系统自动保留），每行严格用 | 分隔 7 项（字段内勿含 |）：
 <sb>
 角色名 | 新累计分 | 本轮变化 | 当前关系 | 变化依据(无变化写无) | 第一人称此刻心声 | 一句话本轮概述
 </sb>`;

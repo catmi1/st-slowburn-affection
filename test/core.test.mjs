@@ -98,6 +98,41 @@ assert.equal(turn2.chars['苏澄'].reason, '无');
 const loverTurn = applyTurnUpdates({}, [{ name: '白露', score: 600, delta: 0, stage: '已有恋人', reason: '既有关系', monologue: '一直都在', summary: '日常' }], 1);
 assert.equal(loverTurn.chars['白露'].stage, '已有恋人');
 
+// 4b. Long custom stage descriptions (>30 chars) + emoji + shorthand fullwidth/nested parens must NOT truncate
+const longStage = '熟悉（表面仍维持着客套疏离的同僚关系，实际已经悄悄记住了你的所有小习惯🌙）';
+const longStageReply = `正文内容。\n<sb>\n顾清寒 | 145 | +5 | ${longStage} | 深夜加班顺路同行 | 「原来她也会走神。」 | 一同加班到深夜。\n</sb>`;
+const longParsed = parseSlowBurnBlock(longStageReply);
+assert.equal(longParsed.entries[0].stage, longStage);
+const longTurn = applyTurnUpdates({}, longParsed.entries, 2);
+assert.equal(longTurn.chars['顾清寒'].stage, longStage);
+const longPrompt = buildPromptPayload(longTurn.chars, { outputMode: 'detailed' });
+assert.ok(longPrompt.includes(longStage));
+
+const shorthandFull = parseSlowBurnBlock('<sb>\n顾清寒=145（熟悉（同僚关系））\n</sb>');
+assert.equal(shorthandFull.entries[0].stage, '熟悉（同僚关系）');
+
+const shorthandUnclosed = parseSlowBurnBlock('<sb>\n顾清寒=145（熟悉\n</sb>');
+assert.equal(shorthandUnclosed.entries[0].stage, '熟悉');
+
+const shorthandEmpty = parseSlowBurnBlock('<sb>\n顾清寒=145（）\n</sb>');
+assert.equal(shorthandEmpty.entries[0].score, 145);
+
+const boldNameParsed = parseSlowBurnBlock('<sb>\n**顾清寒** | 145 | +5 | 熟悉\n</sb>');
+assert.equal(boldNameParsed.entries[0].name, '顾清寒');
+
+const omittedStageTurn = applyTurnUpdates(longTurn.chars, [{ name: '顾清寒', score: 150, delta: 5, stage: '', reason: '日常', monologue: '', summary: '' }], 3);
+assert.equal(omittedStageTurn.chars['顾清寒'].stage, longStage);
+
+const omittedStdUpgrade = applyTurnUpdates(turn1.chars, [{ name: '苏澄', score: 120, delta: 10, stage: '', reason: '和解', monologue: '', summary: '' }], 2);
+assert.equal(omittedStdUpgrade.chars['苏澄'].stage, '初识');
+
+const emojiBoundaryStage = '微'.repeat(199) + '🌙多出来';
+const emojiBoundaryParsed = parseSlowBurnBlock(`<sb>\n顾清寒 | 145 | +5 | ${emojiBoundaryStage}\n</sb>`);
+assert.equal(Array.from(emojiBoundaryParsed.entries[0].stage).length, 200);
+assert.ok(emojiBoundaryParsed.entries[0].stage.endsWith('🌙'));
+const cappedPrompt = buildPromptPayload({ 顾清寒: { score: 145, stage: emojiBoundaryParsed.entries[0].stage } });
+assert.ok(cappedPrompt.includes('- 顾清寒: 145/1000 | ' + '微'.repeat(80) + '\n'));
+
 // 5. Strict swipe isolation
 const msgWithSwipes = {
   is_user: false,
