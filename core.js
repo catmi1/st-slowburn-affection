@@ -11,11 +11,44 @@ export const MAX_STAGE_LENGTH = 200;
 export const MAX_PROMPT_STAGE_LENGTH = 80;
 export const MAX_REASON_LENGTH = 200;
 export const MAX_TEXT_LENGTH = 240;
+/**
+ * Primary SlowBurn tag: <slowburn>...</slowburn>.
+ * The generic <sb> tag is intentionally NOT used as the primary tag anymore:
+ * many character cards use <sb> for their own StatusBar (YAML / JSON / HTML),
+ * so intercepting <sb> makes foreign time/stat fields look like score rows.
+ */
+export const SLOWBURN_TAG_REGEX = /<slowburn(?:\s[^>]*)?>((?:(?!<slowburn(?:\s[^>]*)?>)[\s\S])*?)<\/slowburn>/gi;
+export const SLOWBURN_CLOSED_STRIP_REGEX = /\n*<slowburn(?:\s[^>]*)?>((?:(?!<slowburn(?:\s[^>]*)?>)[\s\S])*?)<\/slowburn>\n*/gi;
+export const SLOWBURN_TAIL_UNCLOSED_STRIP_REGEX = /\n+<slowburn(?:\s[^>]*)?>((?:(?!<slowburn(?:\s[^>]*)?>)[\s\S])*)$/i;
+export const SLOWBURN_CLOSED_HIDE_REGEX = '/<slowburn(?:\\s[^>]*)?>(?:(?!<slowburn(?:\\s[^>]*)?>)[\\s\\S])*?<\\/slowburn>/gi';
+export const SLOWBURN_STREAM_HIDE_REGEX = '/(?:<slowburn(?:\\s[^>]*)?>(?:(?!<slowburn(?:\\s[^>]*)?>)[\\s\\S])*?<\\/slowburn>|\\n<slowburn(?:\\s[^>]*)?>(?:(?!<slowburn(?:\\s[^>]*)?>)(?![\\s\\S]*<\\/slowburn>)[\\s\\S])*$)/gi';
+
+/**
+ * Legacy <sb> tag constants, retained for backward-compatible pipe-only parsing
+ * and stripping. These must never be used for shorthand `key=value` parsing.
+ */
 export const SB_TAG_REGEX = /<sb(?:\s[^>]*)?>((?:(?!<sb(?:\s[^>]*)?>)[\s\S])*?)<\/sb>/gi;
-export const SB_CLOSED_STRIP_REGEX = /\n*<sb(?:\s[^>]*)?>(?:(?!<sb(?:\s[^>]*)?>)[\s\S])*?<\/sb>\n*/gi;
-export const SB_TAIL_UNCLOSED_STRIP_REGEX = /\n+<sb(?:\s[^>]*)?>(?:(?!<sb(?:\s[^>]*)?>)[\s\S])*$/i;
-export const SB_CLOSED_HIDE_REGEX = '/<sb(?:\\s[^>]*)?>(?:(?!<sb(?:\\s[^>]*)?>)[\\s\\S])*?<\\/sb>/gi';
-export const SB_STREAM_HIDE_REGEX = '/(?:<sb(?:\\s[^>]*)?>(?:(?!<sb(?:\\s[^>]*)?>)[\\s\\S])*?<\\/sb>|\\n<sb(?:\\s[^>]*)?>(?:(?!<sb(?:\\s[^>]*)?>)(?![\\s\\S]*<\\/sb>)[\\s\\S])*$)/gi';
+export const SB_CLOSED_STRIP_REGEX = /\n*<sb(?:\s[^>]*)?>((?:(?!<sb(?:\s[^>]*)?>)[\s\S])*?)<\/sb>\n*/gi;
+export const SB_TAIL_UNCLOSED_STRIP_REGEX = /\n+<sb(?:\s[^>]*)?>((?:(?!<sb(?:\s[^>]*)?>)[\s\S])*)$/i;
+
+/**
+ * Backward-compatible export names relied on by app.js / older tests.
+ * They now point at the primary <slowburn> hide regexes so foreign <sb>
+ * status-bar blocks are never hidden by the plugin.
+ */
+export const SB_CLOSED_HIDE_REGEX = SLOWBURN_CLOSED_HIDE_REGEX;
+export const SB_STREAM_HIDE_REGEX = SLOWBURN_STREAM_HIDE_REGEX;
+
+const NON_CHARACTER_KEYS = new Set([
+  'year', 'month', 'day', 'hour', 'minute', 'second', 'week', 'weekday', 'date', 'time',
+  'floor', 'turn', 'round', 'step', 'index', 'id', 'count', 'total', 'version',
+  'hp', 'mp', 'sp', 'ap', 'exp', 'lv', 'level', 'age', 'gold', 'money', 'cash', 'coin',
+  'name', 'score', 'delta', 'stage', 'reason', 'monologue', 'summary',
+  'weather', 'temp', 'temperature', 'humidity', 'location', 'place', 'chapter', 'scene',
+  '年', '月', '日', '时', '小时', '分', '分钟', '秒', '日期', '时间', '星期', '周',
+  '楼层', '回合', '轮次', '天数', '第几天', '好感度', '总分', '分数', '变化', '阶段',
+  '角色', '角色名', '姓名', '名字', '天气', '温度', '湿度', '地点', '位置', '场景', '章节', '状态', '属性', '数值',
+]);
 
 const STANDARD_STAGES = new Set([
   '负向关系',
@@ -179,108 +212,218 @@ export function formatDelta(delta) {
   return n > 0 ? `+${n}` : String(n);
 }
 
-export function parseSlowBurnBlock(text) {
-  if (typeof text !== 'string' || !text) {
-    return { found: false, entries: [] };
+function isIgnoredBlockLine(line) {
+  if (!line) return true;
+  // Markdown table separator rows, e.g. `|---|:--:|`.
+  if (/^[-:|｜\s]+$/.test(line)) return true;
+  if (/^(?:#|\/\/|<!--|角色名?\s*[|｜])/.test(line)) return true;
+  if (/^(?:无变化|暂无|无|none)$/i.test(line)) return true;
+  // JSON / JSON-array-like status rows (foreign <sb> cards commonly use these).
+  if ((line.startsWith('{') && line.endsWith('}')) || (line.startsWith('[') && line.endsWith(']'))) {
+    return true;
   }
-  SB_TAG_REGEX.lastIndex = 0;
-  const blocks = [];
-  let match;
-  let lastEnd = 0;
-  while ((match = SB_TAG_REGEX.exec(text)) !== null) {
-    blocks.push(match[1]);
-    lastEnd = SB_TAG_REGEX.lastIndex;
+  return false;
+}
+
+function isNonCharacterKey(raw) {
+  const key = cleanName(raw).toLowerCase();
+  return !key || NON_CHARACTER_KEYS.has(key);
+}
+
+function isSuspiciousCharacterName(name) {
+  // Foreign status bars sometimes use pipe-separated raw values such as
+  // `2026-11-18 | 23:00 | 教室`; those must never become character names.
+  if (/[<>{}:：=＝]/.test(name)) return true;
+  if (/^[+-]?\d+(?:\.\d+)?(?:\s*\/\s*1000)?$/.test(name)) return true;
+  if (/^\d{4}[-/.年]\d{1,2}(?:[-/.月]\d{1,2})?/.test(name)) return true;
+  if (/^\d{1,2}[:：]\d{1,2}/.test(name)) return true;
+  return false;
+}
+
+function parseEntryLine(line, allowEq) {
+  if (isIgnoredBlockLine(line)) return null;
+
+  let parts = line.split(/\s*[|｜]\s*/);
+  if (parts.length === 1) {
+    // Shorthand `角色=分数（阶段）` is accepted ONLY inside <slowburn>.
+    // Never run this against legacy/foreign <sb> blocks.
+    if (!allowEq) return null;
+    const eqMatch = line.match(/^([^=＝：:]+?)\s*[=＝]\s*([+-]?\d+(?:\.\d+)?(?:\s*\/\s*1000)?)(?:\s*[（(](.*)[）)]|\s*[（(]([^）)]*))?$/);
+    if (!eqMatch) return null;
+    if (isNonCharacterKey(eqMatch[1])) return null;
+    // Explicit bounds check BEFORE clamping: `year=2026` must be rejected, not clamped to 1000.
+    const rawScore = parseNumericToken(eqMatch[2]);
+    if (!Number.isFinite(rawScore) || rawScore < MIN_SOFT_SCORE || rawScore > MAX_SCORE) return null;
+    parts = [eqMatch[1], eqMatch[2], '', eqMatch[3] ?? eqMatch[4] ?? ''];
   }
 
-  const tail = text.slice(lastEnd);
-  const unclosed = tail.match(/<sb(?:\s[^>]*)?>([\s\S]*)$/i);
-  if (unclosed) {
-    blocks.push(unclosed[1]);
-  }
+  const name = cleanName(parts[0]);
+  if (!name || isNonCharacterKey(name)) return null;
+  if (isSuspiciousCharacterName(name)) return null;
 
-  if (blocks.length === 0) {
-    return { found: false, entries: [] };
-  }
+  const score = parseNumericToken(parts[1]);
+  if (!Number.isFinite(score)) return null;
 
+  const delta = parts.length >= 3 ? parseNumericToken(parts[2]) : NaN;
+  const stage = sliceText((parts[3] || '').trim(), MAX_STAGE_LENGTH);
+  const reason = sliceText((parts[4] || '').trim(), MAX_REASON_LENGTH);
+  const monologue = sliceText((parts[5] || '').trim().replace(/^「([\s\S]*)」$/, '$1'), MAX_TEXT_LENGTH);
+  const summary = sliceText((parts.length > 7
+    ? parts.slice(6).join('｜').trim()
+    : (parts[6] || '').trim()
+  ), MAX_TEXT_LENGTH);
+
+  return {
+    name,
+    score: clampScore(score),
+    delta: Number.isFinite(delta) ? round1(delta) : null,
+    stage,
+    reason,
+    monologue,
+    summary,
+  };
+}
+
+function parseBlocks(blocks, allowEq) {
   const entries = [];
   for (const block of blocks) {
     const lines = block.split(/\r?\n/);
     for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line) continue;
-      if (/^(?:#|\/\/|<!--|角色名?\s*[|｜])/.test(line)) continue;
-      if (/^(?:无变化|暂无|无|none)$/i.test(line)) continue;
-
-      let parts = line.split(/\s*[|｜]\s*/);
-      if (parts.length === 1) {
-        const eqMatch = line.match(/^([^=＝：:]+?)\s*[=＝：:]\s*([+-]?\d+(?:\.\d+)?(?:\s*\/\s*1000)?)(?:\s*[（(](.*)[）)]|\s*[（(]([^）)]*))?$/);
-        if (!eqMatch) continue;
-        parts = [eqMatch[1], eqMatch[2], '', eqMatch[3] ?? eqMatch[4] ?? ''];
-      }
-
-      const name = cleanName(parts[0]);
-      if (!name) continue;
-
-      const score = parseNumericToken(parts[1]);
-      if (!Number.isFinite(score)) continue;
-
-      const delta = parts.length >= 3 ? parseNumericToken(parts[2]) : NaN;
-      const stage = sliceText((parts[3] || '').trim(), MAX_STAGE_LENGTH);
-      const reason = sliceText((parts[4] || '').trim(), MAX_REASON_LENGTH);
-      const monologue = sliceText((parts[5] || '').trim().replace(/^「([\s\S]*)」$/, '$1'), MAX_TEXT_LENGTH);
-      const summary = sliceText((parts.length > 7
-        ? parts.slice(6).join('｜').trim()
-        : (parts[6] || '').trim()
-      ), MAX_TEXT_LENGTH);
-
-      entries.push({
-        name,
-        score: clampScore(score),
-        delta: Number.isFinite(delta) ? round1(delta) : null,
-        stage,
-        reason,
-        monologue,
-        summary,
-      });
+      const entry = parseEntryLine(rawLine.trim(), allowEq);
+      if (entry) entries.push(entry);
     }
   }
+  return entries;
+}
 
+function collectTagBlocks(text, closedRegex, tailOpenRegex) {
+  closedRegex.lastIndex = 0;
+  const blocks = [];
+  let match;
+  let lastEnd = 0;
+  while ((match = closedRegex.exec(text)) !== null) {
+    blocks.push(match[1]);
+    lastEnd = closedRegex.lastIndex;
+  }
+
+  const tail = text.slice(lastEnd);
+  const unclosed = tail.match(tailOpenRegex);
+  if (unclosed) {
+    blocks.push(unclosed[1]);
+  }
+  return blocks;
+}
+
+export function parseSlowBurnBlock(text) {
+  if (typeof text !== 'string' || !text) {
+    return { found: false, entries: [] };
+  }
+
+  // 1. Prefer the primary, unambiguous <slowburn> tag. It may use pipes OR `=`.
+  const slowburnBlocks = collectTagBlocks(
+    text,
+    SLOWBURN_TAG_REGEX,
+    /<slowburn(?:\s[^>]*)?>([\s\S]*)$/i,
+  );
+  if (slowburnBlocks.length > 0) {
+    return { found: true, entries: parseBlocks(slowburnBlocks, true) };
+  }
+
+  // 2. Legacy fallback: only when NO <slowburn> tag exists, and only genuine
+  //    pipe-delimited rows from blocks that do not look like YAML/JSON status bars.
+  const sbBlocks = collectTagBlocks(text, SB_TAG_REGEX, /<sb(?:\s[^>]*)?>([\s\S]*)$/i)
+    .filter((block) => !isForeignStatusBlock(block));
+  if (sbBlocks.length === 0) {
+    return { found: false, entries: [] };
+  }
+  const entries = parseBlocks(sbBlocks, false);
+  if (entries.length === 0) {
+    return { found: false, entries: [] };
+  }
   return { found: true, entries };
 }
 
+function isForeignStatusBlock(inner) {
+  const lines = String(inner ?? '').split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith('//') || line.startsWith('<!--')) continue;
+    if (line.includes('|') || line.includes('｜')) continue;
+    if (line === '{' || line === '}' || line === '[' || line === ']') return true;
+    if (/^"?[a-zA-Z0-9_-]+"?\s*:\s*/.test(line)) return true;
+  }
+  return false;
+}
+
+function hasValidLegacySbBlock(inner) {
+  // Legacy <sb> is only considered ours when it is not a YAML/JSON status bar
+  // and has at least one genuine pipe-delimited SlowBurn row.
+  if (isForeignStatusBlock(inner)) return false;
+  return parseBlocks([inner], false).length > 0;
+}
+
 /**
- * Strip <sb>...</sb> blocks safely.
+ * Strip SlowBurn tags safely.
  * Safety guards:
- * 1. Closed <sb>...</sb> blocks are stripped anywhere.
- * 2. An unclosed <sb> is ONLY stripped when it appears after a newline at the tail,
- *    and NEVER if stripping would turn a non-empty message completely blank.
+ * 1. Primary <slowburn>...</slowburn> blocks are always stripped.
+ * 2. A trailing unclosed <slowburn> is stripped only when it sits at the tail
+ *    after real story content, and never when it would blank the whole message.
+ * 3. Legacy <sb> is stripped ONLY when the message has NO <slowburn> tag AND
+ *    the individual <sb> block actually contains valid pipe-delimited rows.
+ *    Foreign <sb> YAML/JSON/HTML status bars are therefore left untouched.
  */
 export function stripSlowBurnTags(text) {
   if (typeof text !== 'string' || !text) return text;
 
-  // Check whether an unclosed trailing <sb> exists AFTER the last </sb> in the original text,
-  // so stripping a closed block never causes an earlier stray <sb> to swallow middle story text.
-  const lastCloseIdx = text.toLowerCase().lastIndexOf('</sb>');
-  const tailAfterLastClose = lastCloseIdx >= 0 ? text.slice(lastCloseIdx + 5) : text;
-  const hasTrailingUnclosed = SB_TAIL_UNCLOSED_STRIP_REGEX.test(tailAfterLastClose);
-
+  const hasSlowBurnTag = /<slowburn(?:\s[^>]*)?>/i.test(text);
   let result = text;
-  SB_CLOSED_STRIP_REGEX.lastIndex = 0;
-  if (SB_CLOSED_STRIP_REGEX.test(result)) {
-    SB_CLOSED_STRIP_REGEX.lastIndex = 0;
-    result = result.replace(SB_CLOSED_STRIP_REGEX, '\n');
-  }
 
-  // Strip an unclosed trailing <sb> only when it genuinely appeared after the last </sb>
-  // and real story content remains before it.
-  if (hasTrailingUnclosed && SB_TAIL_UNCLOSED_STRIP_REGEX.test(result)) {
-    const candidate = result.replace(SB_TAIL_UNCLOSED_STRIP_REGEX, '');
+  // --- Primary <slowburn> stripping ---
+  result = result.replace(SLOWBURN_CLOSED_STRIP_REGEX, () => '\n');
+
+  // Check whether an unclosed trailing <slowburn> exists AFTER the last
+  // </slowburn>, so stripping a closed block never causes an earlier stray
+  // opening tag to swallow middle story text.
+  const lastSlowCloseIdx = text.toLowerCase().lastIndexOf('</slowburn>');
+  const tailAfterSlowClose = lastSlowCloseIdx >= 0
+    ? text.slice(lastSlowCloseIdx + '</slowburn>'.length)
+    : text;
+  const hasTrailingUnclosedSlowBurn = SLOWBURN_TAIL_UNCLOSED_STRIP_REGEX.test(tailAfterSlowClose);
+
+  if (hasTrailingUnclosedSlowBurn) {
+    const candidate = result.replace(SLOWBURN_TAIL_UNCLOSED_STRIP_REGEX, '');
     if (candidate.trim().length > 0) {
       result = candidate;
     }
   }
 
+  // --- Legacy <sb> fallback stripping ---
+  // Never touch <sb> when a <slowburn> tag exists anywhere in the message.
+  if (!hasSlowBurnTag) {
+    const lastSbCloseIdx = text.toLowerCase().lastIndexOf('</sb>');
+    const tailAfterSbClose = lastSbCloseIdx >= 0 ? text.slice(lastSbCloseIdx + 5) : text;
+    const hasTrailingUnclosedSb = SB_TAIL_UNCLOSED_STRIP_REGEX.test(tailAfterSbClose);
+
+    SB_CLOSED_STRIP_REGEX.lastIndex = 0;
+    result = result.replace(SB_CLOSED_STRIP_REGEX, (full, inner) => (
+      hasValidLegacySbBlock(inner) ? '\n' : full
+    ));
+
+    if (hasTrailingUnclosedSb) {
+      const candidate = result.replace(SB_TAIL_UNCLOSED_STRIP_REGEX, (full, inner) => (
+        hasValidLegacySbBlock(inner) ? '' : full
+      ));
+      if (candidate.trim().length > 0 && candidate !== result) {
+        result = candidate;
+      }
+    }
+  }
+
   result = result.replace(/\n{3,}/g, '\n\n').trimEnd();
+  // Avoid a leading blank line when the message itself starts with a tag block.
+  if (/^\s*<(?:slowburn|sb)(?:\s[^>]*)?>/i.test(text)) {
+    result = result.replace(/^\n+/, '');
+  }
   // Never wipe an entire non-empty message to blank
   if (!result.trim() && text.trim()) {
     return text;
@@ -523,14 +666,14 @@ export function buildPromptPayload(chars, options = {}) {
   }
 
   const formatBlock = outputMode === 'compact'
-    ? `[状态输出规则] 正文不手写状态栏。回复最末尾附加 <sb> 块，仅列本轮有实质互动的有名人物（未出场勿写，系统自动保留），每行严格用 | 分隔（字段内勿含 |）：
-<sb>
+    ? `[状态输出规则] 正文不手写状态栏。回复最末尾附加 <slowburn> 块，仅列本轮有实质互动的有名人物（未出场勿写，系统自动保留），每行严格用 | 分隔（字段内勿含 |）：
+<slowburn>
 角色名 | 新累计分 | 本轮变化 | 当前关系
-</sb>`
-    : `[状态输出规则] 正文不手写状态栏。回复最末尾附加 <sb> 块，仅列本轮有实质互动的有名人物（未出场勿写，系统自动保留），每行严格用 | 分隔 7 项（字段内勿含 |）：
-<sb>
+</slowburn>`
+    : `[状态输出规则] 正文不手写状态栏。回复最末尾附加 <slowburn> 块，仅列本轮有实质互动的有名人物（未出场勿写，系统自动保留），每行严格用 | 分隔 7 项（字段内勿含 |）：
+<slowburn>
 角色名 | 新累计分 | 本轮变化 | 当前关系 | 变化依据(无变化写无) | 第一人称此刻心声 | 一句话本轮概述
-</sb>`;
+</slowburn>`;
 
   return [ruleText, stateBlock, formatBlock].filter(Boolean).join('\n\n');
 }

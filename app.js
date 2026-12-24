@@ -3,7 +3,7 @@
  * Receives `core` from index.js bootstrapper so cache-busted hot reloads replace both core and UI cleanly.
  */
 
-export const APP_VERSION = '1.1.6';
+export const APP_VERSION = '1.1.7';
 
 const EXT_KEY = 'slowburn_affection';
 const REPO_SLUG = 'catmi1/st-slowburn-affection';
@@ -20,8 +20,8 @@ const MAX_INIT_RETRIES = 30;
 export function mount(host) {
   const {
     MAX_STAGE_LENGTH,
-    SB_CLOSED_HIDE_REGEX,
-    SB_STREAM_HIDE_REGEX,
+    SLOWBURN_CLOSED_HIDE_REGEX,
+    SLOWBURN_STREAM_HIDE_REGEX,
     applyTurnUpdates,
     buildPromptPayload,
     clampScore,
@@ -209,7 +209,7 @@ export function mount(host) {
     const idx = list.findIndex((r) => r && r.id === STREAM_REGEX_ID);
 
     if (enabled) {
-      const targetRegex = s.autoHideStreaming ? SB_STREAM_HIDE_REGEX : SB_CLOSED_HIDE_REGEX;
+      const targetRegex = s.autoHideStreaming ? SLOWBURN_STREAM_HIDE_REGEX : SLOWBURN_CLOSED_HIDE_REGEX;
       const entry = {
         id: STREAM_REGEX_ID,
         scriptName: '[情感慢热插件]流式隐藏标签',
@@ -330,7 +330,10 @@ export function mount(host) {
       if (Array.isArray(msg.swipes)) {
         for (let j = 0; j < msg.swipes.length; j++) {
           const swipeText = msg.swipes[j];
-          if (typeof swipeText === 'string' && /<sb(?:\s[^>]*)?>/i.test(swipeText)) {
+          const isText = typeof swipeText === 'string';
+          const hasSlowBurnTag = isText && /<slowburn(?:\s[^>]*)?>/i.test(swipeText);
+          const hasSbTag = isText && /<sb(?:\s[^>]*)?>/i.test(swipeText);
+          if (isText && (hasSlowBurnTag || hasSbTag)) {
             const swipeParsed = parseSlowBurnBlock(swipeText);
             const cleanedSwipe = stripSlowBurnTags(swipeText);
             if (swipeParsed.found && !msg.extra?.slowburn?.swipes?.[j]) {
@@ -343,7 +346,11 @@ export function mount(host) {
               delete msg.extra.slowburn.snapshot;
               stateChanged = true;
             }
-            if (cleanedSwipe !== swipeText) {
+            // Legacy <sb> is only rewritten when it actually parsed as SlowBurn data;
+            // foreign YAML/JSON/HTML <sb> status bars must never be altered.
+            const canRewriteSwipe = hasSlowBurnTag
+              || (hasSbTag && swipeParsed.found && cleanedSwipe !== swipeText);
+            if (canRewriteSwipe && cleanedSwipe !== swipeText) {
               msg.swipes[j] = cleanedSwipe;
               stateChanged = true;
             }
